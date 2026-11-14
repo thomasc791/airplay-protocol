@@ -3,10 +3,9 @@
 #include "utils.hpp"
 
 #include <alsa/asoundlib.h>
+#include <atomic>
 #include <cstdint>
 #include <iostream>
-#include <mutex>
-#include <queue>
 #include <vector>
 
 constexpr std::string tag = "AudioPlayer";
@@ -18,11 +17,11 @@ AudioPlayer::AudioPlayer() {
 
 void AudioPlayer::stop() {
   {
-    std::lock_guard<std::mutex> lock(poolMutex_);
+    std::lock_guard<std::mutex> lock(jitterMutex_);
     running_ = false;
   }
-  dataAvailableCV_.notify_all();
-  freeAvailableCV_.notify_all();
+  spaceCV_.notify_all();
+  dataCV_.notify_all();
 }
 
 AudioPlayer::~AudioPlayer() {
@@ -34,58 +33,13 @@ AudioPlayer::~AudioPlayer() {
   log_event(tag, "Deleted handler.");
 }
 
-std::optional<std::vector<int16_t>>
-AudioPlayer::borrow_buffer(std::atomic<bool> &cancel) {
-  std::unique_lock<std::mutex> lock(poolMutex_);
-  freeAvailableCV_.wait(
-      lock, [&] { return !freeQueue_.empty() || !running_ || cancel; });
-
-  if (!running_ || cancel) {
-    return std::nullopt;
-  }
-
-  auto buffer = std::move(freeQueue_.front());
-  freeQueue_.pop();
-
-  return buffer;
-}
-
-void AudioPlayer::push_frame(AudioFrame frame) {
-  {
-    std::lock_guard<std::mutex> lock(poolMutex_);
-
-    jitterBuffer_.emplace(frame.sequence, frame);
-  }
-  dataAvailableCV_.notify_one();
-}
-
-void AudioPlayer::queue_ready_buffer(std::vector<int16_t> pcm) {
-  std::lock_guard<std::mutex> lock(poolMutex_);
-  readyQueue_.push(std::move(pcm));
-  dataAvailableCV_.notify_one();
-}
-
-void AudioPlayer::return_to_free_pool(std::vector<int16_t> buffer) {
-  std::lock_guard<std::mutex> lock(poolMutex_);
-  buffer.clear();
-  freeQueue_.push(std::move(buffer));
-  freeAvailableCV_.notify_one();
-}
-
-void AudioPlayer::init_free_queue(uint16_t size) {}
-
 int AudioPlayer::prepare() {
   int err =
-      snd_pcm_open(&pcm_handle_, "plughw:1,0", SND_PCM_STREAM_PLAYBACK, 0);
+      snd_pcm_open(&pcm_handle_, "plughw:0,0", SND_PCM_STREAM_PLAYBACK, 0);
   if (err < 0) {
     std::cerr << "ALSA Error: Could not open audio device: "
               << snd_strerror(err) << std::endl;
     return err;
-  }
-
-  for (size_t i = 0; i < jitterBufferSize_; i++) {
-    std::vector<int16_t> buffer(8192, 0);
-    freeQueue_.push(std::move(buffer));
   }
 
   switch (audioFormat_) {
@@ -109,28 +63,62 @@ int AudioPlayer::prepare() {
   return err;
 }
 
+void AudioPlayer::push_frame(AudioFrame frame, bool block,
+                             std::atomic<bool> &cancel) {
+  {
+    std::unique_lock<std::mutex> lock(jitterMutex_);
+
+    if (block) {
+      spaceCV_.wait(lock, [&] {
+        return jitterBuffer_.size() < jitterBufferSize_ || !running_ || cancel;
+      });
+      if (!running_ || cancel) {
+        return;
+      }
+    } else if (jitterBuffer_.size() >= jitterBufferSize_) {
+      return;
+    }
+
+    auto seq = frame.sequence;
+    jitterBuffer_.emplace(seq, std::move(frame));
+  }
+
+  dataCV_.notify_one();
+}
+
 void AudioPlayer::playback_loop() {
-  if (prepare()) {
+  if (prepare() < 0) {
+    stop();
     return;
   }
 
   while (running_) {
+    uint32_t gen;
     {
-      std::unique_lock<std::mutex> lock(poolMutex_);
+      std::unique_lock<std::mutex> lock(jitterMutex_);
 
-      dataAvailableCV_.wait(lock, [this] {
-        return (!readyQueue_.empty() && !paused_) || !running_;
+      dataCV_.wait(lock, [this] {
+        return (!jitterBuffer_.empty() && (!paused_ || !synced_)) || !running_;
       });
 
       if (!running_) {
         break;
       }
 
-      hardwareChunk_ = std::move(readyQueue_.front());
-      readyQueue_.pop();
+      auto it = jitterBuffer_.find(liveSequence_);
+      if (it == jitterBuffer_.end() && (paused_ || !synced_)) {
+        continue;
+      }
+
+      hardwareChunk_ = std::move(it->second.pcm);
+      jitterBuffer_.erase(it);
+
+      liveSequence_ += 1;
+      gen = flushGen_.load();
     }
 
-    auto gen = flushGen_.load();
+    spaceCV_.notify_one();
+
     if (gen != seenGen_) {
       snd_pcm_drop(pcm_handle_);
       snd_pcm_prepare(pcm_handle_);
@@ -138,13 +126,6 @@ void AudioPlayer::playback_loop() {
       hardwareChunk_.clear();
     }
     play();
-
-    {
-      std::lock_guard<std::mutex> lock(poolMutex_);
-      hardwareChunk_.clear();
-      freeQueue_.push(std::move(hardwareChunk_));
-      freeAvailableCV_.notify_one();
-    }
   }
   if (pcm_handle_) {
     snd_pcm_drop(pcm_handle_);
@@ -153,44 +134,49 @@ void AudioPlayer::playback_loop() {
 }
 
 void AudioPlayer::pause() {
-  std::lock_guard<std::mutex> lock(poolMutex_);
+  std::lock_guard<std::mutex> lock(jitterMutex_);
   paused_ = true;
 
-  dataAvailableCV_.notify_all();
+  spaceCV_.notify_all();
+  dataCV_.notify_all();
 }
 
 void AudioPlayer::resume() {
-  std::lock_guard<std::mutex> lock(poolMutex_);
+  std::lock_guard<std::mutex> lock(jitterMutex_);
   paused_ = false;
 
-  dataAvailableCV_.notify_all();
+  dataCV_.notify_all();
 }
 
 void AudioPlayer::flush(uint16_t untilSeq) {
   {
-    std::lock_guard<std::mutex> lock(poolMutex_);
+    std::lock_guard<std::mutex> lock(jitterMutex_);
     dropUntilSeq_ = untilSeq;
-    drain_ready();
+    drain_jitterbuffer();
+    synced_ = false;
   }
 
-  freeAvailableCV_.notify_all();
+  liveSequence_ = 0;
+
+  spaceCV_.notify_all();
+  dataCV_.notify_all();
 }
 
 void AudioPlayer::reset() {
   {
-    std::lock_guard<std::mutex> lock(poolMutex_);
+    std::lock_guard<std::mutex> lock(jitterMutex_);
     dropUntilSeq_ = -1;
-    drain_ready();
+    synced_ = false;
+    drain_jitterbuffer();
   }
-  freeAvailableCV_.notify_all();
+  spaceCV_.notify_all();
+  dataCV_.notify_all();
 }
 
-void AudioPlayer::drain_ready() {
-  while (!readyQueue_.empty()) {
-    auto buffer = std::move(readyQueue_.front());
-    readyQueue_.pop();
-    buffer.clear();
-    freeQueue_.push(std::move(buffer));
+void AudioPlayer::drain_jitterbuffer() {
+  for (auto it = jitterBuffer_.begin(); it != jitterBuffer_.end();) {
+    auto buffer = std::move(it->second);
+    it = jitterBuffer_.erase(it);
   }
 
   flushGen_++;
@@ -209,34 +195,27 @@ bool AudioPlayer::should_drop(uint16_t seq) {
 }
 
 void AudioPlayer::wake_waiters() {
-  std::lock_guard<std::mutex> lock(poolMutex_);
-  freeAvailableCV_.notify_all();
+  std::lock_guard<std::mutex> lock(jitterMutex_);
+  spaceCV_.notify_all();
 }
 
 void AudioPlayer::play() {
-  long signal_sum = 0;
-  for (size_t i = 0; i < std::min<size_t>(100, hardwareChunk_.size()); ++i) {
-    signal_sum += std::abs(hardwareChunk_[i]);
-  }
+  snd_pcm_sframes_t left = hardwareChunk_.size() / 2;
+  int16_t offset = 0;
 
-  if (signal_sum == 0) {
-    std::cout << "Warning: ALSA received absolute silence (0 variance)."
-              << std::endl;
-    return;
-  }
+  while (left > 0 && running_) {
+    snd_pcm_sframes_t n =
+        snd_pcm_writei(pcm_handle_, hardwareChunk_.data() + offset, left);
 
-  int frames = hardwareChunk_.size() / 2;
-
-  snd_pcm_sframes_t written =
-      snd_pcm_writei(pcm_handle_, hardwareChunk_.data(), frames);
-
-  if (written < 0) {
-    std::cerr << "ALSA Write Failed/Unrecoverable: " << snd_strerror(written)
-              << std::endl;
-    written = snd_pcm_recover(pcm_handle_, written, 0);
-    if (written < 0) {
-      std::cerr << "ALSA Unrecoverable: " << snd_strerror(written) << std::endl;
+    if (n < 0) {
+      if (snd_pcm_recover(pcm_handle_, n, 1) < 0) {
+        std::cerr << "ALSA unrecoverable: " << snd_strerror(n) << std::endl;
+        return;
+      }
+      continue;
     }
+    offset += n * 2;
+    left -= n;
   }
 }
 

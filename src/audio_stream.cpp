@@ -5,6 +5,7 @@
 #include <cstring>
 #include <iostream>
 #include <unistd.h>
+#include <vector>
 
 constexpr std::string tag = "AudioHandler";
 constexpr size_t BUFFER_SIZE = 0x400000;
@@ -143,19 +144,15 @@ void AudioDataHandler::handle_tcp_data(int id) {
       continue;
     }
 
-    auto borrowed = audioPlayer_->borrow_buffer(cancel_);
-    if (!borrowed)
-      break;
-    pcm = std::move(*borrowed);
-    pcm.clear();
+    pcm = std::vector<int16_t>();
 
     if (audioDecoder_->play_audio(result.plaintext.data(), result.size, pcm) <
         0) {
-      audioPlayer_->return_to_free_pool(std::move(pcm));
       continue;
     }
 
-    audioPlayer_->queue_ready_buffer(std::move(pcm));
+    audioPlayer_->push_frame(AudioFrame(sequence, timestamp, std::move(pcm)),
+                             true, cancel_);
 
     result.plaintext.clear();
   }
@@ -223,19 +220,15 @@ void AudioDataHandler::handle_udp_data(const char *data, size_t length,
     return;
   }
 
-  auto borrowed = audioPlayer_->borrow_buffer(cancel_);
-  if (!borrowed)
-    return;
-  pcm = std::move(*borrowed);
-  pcm.clear();
+  pcm = std::vector<int16_t>();
 
   if (audioDecoder_->play_audio(result.plaintext.data(), result.size, pcm) <
       0) {
-    audioPlayer_->return_to_free_pool(std::move(pcm));
     return;
   }
 
-  audioPlayer_->queue_ready_buffer(std::move(pcm));
+  audioPlayer_->push_frame(AudioFrame(sequence, timestamp, std::move(pcm)),
+                           false, cancel_);
 
   result.plaintext.clear();
 }

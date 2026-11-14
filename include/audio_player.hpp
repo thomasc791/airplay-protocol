@@ -1,10 +1,12 @@
 #pragma once
 
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <mutex>
-#include <queue>
+#include <thread>
 #include <vector>
 
 #include <alsa/asoundlib.h>
@@ -12,7 +14,7 @@
 struct AudioFrame {
   uint16_t sequence;
   uint32_t timestamp;
-  std::vector<uint16_t> pcm;
+  std::vector<int16_t> pcm;
 };
 
 class AudioPlayer {
@@ -20,7 +22,6 @@ public:
   AudioPlayer();
   ~AudioPlayer();
 
-  std::optional<std::vector<int16_t>> borrow_buffer(std::atomic<bool> &cancel);
   void stop();
 
   void flush(uint16_t untilSeq);
@@ -32,42 +33,39 @@ public:
   void set_latency_max(uint32_t latencyMax) { latencyMax_ = latencyMax; }
   void set_flush(uint16_t untilSeq) { dropUntilSeq_ = untilSeq; }
   bool should_drop(uint16_t seq);
-  void push_frame(AudioFrame frame);
-
-  void queue_ready_buffer(std::vector<int16_t> pcm);
-  void return_to_free_pool(std::vector<int16_t> buffer);
+  void push_frame(AudioFrame frame, bool block, std::atomic<bool> &cancel);
 
 private:
-  std::queue<std::vector<int16_t>> freeQueue_;
-  std::queue<std::vector<int16_t>> readyQueue_;
-
   std::map<uint16_t, AudioFrame> jitterBuffer_;
 
-  std::mutex poolMutex_;
-  std::condition_variable freeAvailableCV_;
-  std::condition_variable dataAvailableCV_;
-  std::thread playbackThread_;
+  std::mutex jitterMutex_;
+  std::condition_variable spaceCV_;
+  std::condition_variable dataCV_;
+
   std::atomic<bool> running_{false};
   std::atomic<bool> paused_{false};
+  std::atomic<bool> synced_{false};
 
   std::atomic<int32_t> dropUntilSeq_{-1};
-  std::atomic<uint32_t> flushGen_;
-  uint32_t seenGen_;
+  std::atomic<uint32_t> flushGen_{0};
+  uint32_t seenGen_{0};
   std::vector<int16_t> hardwareChunk_;
 
   snd_pcm_t *pcm_handle_ = nullptr;
   snd_mixer_t *mixer_;
 
-  uint16_t jitterBufferSize_ = 10;
-  uint32_t latencyMax_;
-  uint64_t audioFormat_;
+  uint16_t jitterBufferSize_ = 1000;
+  uint32_t latencyMax_ = 1000;
+  uint64_t audioFormat_ = 0;
+  uint16_t liveSequence_ = 0;
+
+  std::thread playbackThread_;
 
   int prepare();
   void playback_loop();
   void play();
-  void init_free_queue(uint16_t size);
 
-  void drain_ready();
+  void drain_jitterbuffer();
 };
 
 std::shared_ptr<AudioPlayer> create_audio_player();
