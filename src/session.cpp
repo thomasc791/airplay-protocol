@@ -636,14 +636,24 @@ int SessionHandler::rtsp_setup() {
   return 1;
 }
 
-u8Vec_t SessionHandler::rtsp_setup_event_timing(pwVal::Dict) {
+u8Vec_t SessionHandler::rtsp_setup_event_timing(pwVal::Dict dictionary) {
   using V = PlistEncoder::Value;
 
-  ptpHandler_ = create_ptp_timing_handler();
+  ptpHandler_ = create_timing_handler();
   eventHandler_ = create_event_handler();
 
   ptpHandler_->start();
   eventHandler_->start();
+
+  for (auto &e : dictionary) {
+    std::cout << e.key << std::endl;
+    std::cout << e.value.stringVal << std::endl;
+    for (const auto &es : e.value.dictVal) {
+      for (const auto &s : es.value.arrayVal) {
+        std::cout << s.stringVal << std::endl;
+      }
+    }
+  }
 
   std::vector<uint8_t> bplistPayload = plistEncoder_->serialize(
       V::dict({{"timingPort", pwVal::uint(ptpHandler_->get_port())},

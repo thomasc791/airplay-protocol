@@ -24,6 +24,8 @@ AirPlayServer::AirPlayServer(const std::string &device_name, uint16_t port)
   deviceID_ = get_system_mac_address();
   pairingManager_ = create_pairing_manager();
   audioPlayer_ = create_audio_player();
+  ptpEventHandler_ = create_ptp_event_handler();
+  ptpGeneralHandler_ = create_ptp_general_handler();
 
   pi_ = "202e8e4d-fd93-45da-af09-26850b417ad6";
 }
@@ -31,6 +33,9 @@ AirPlayServer::AirPlayServer(const std::string &device_name, uint16_t port)
 AirPlayServer::~AirPlayServer() { stop(); }
 
 bool AirPlayServer::start() {
+  ptpEventHandler_->start();
+  ptpGeneralHandler_->start();
+
   mdns_ = create_mdns_service();
   featureFlags_ = create_feature_flags();
   statusFlags_ = create_status_flags();

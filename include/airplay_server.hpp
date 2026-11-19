@@ -4,6 +4,7 @@
 #include "flags.hpp"
 #include "hal/mdns_service.hpp"
 #include "pairing_manager.hpp"
+#include "ptp_timing.hpp"
 #include "socket.hpp"
 
 #include <atomic>
@@ -26,6 +27,8 @@ private:
   std::shared_ptr<PairingManager> pairingManager_;
   std::unique_ptr<TCPServer> airplayServer_;
   std::shared_ptr<AudioPlayer> audioPlayer_;
+  std::shared_ptr<PTPEventHandler> ptpEventHandler_;
+  std::shared_ptr<PTPGeneralHandler> ptpGeneralHandler_;
 
   int create_airplay_service();
   int publish_airplay_service();

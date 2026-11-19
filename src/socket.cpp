@@ -171,7 +171,7 @@ void TCPServer::server_loop() {
 }
 
 UDPServer::UDPServer(std::function<void(const char *data, size_t length,
-                                        sockaddr_storage sender)>
+                                        const sockaddr_storage &sender)>
                          handler,
                      std::string tag, uint64_t port)
     : fd_(-1), tag_(tag), handler_(handler) {
@@ -200,11 +200,16 @@ void UDPServer::stop() {
 
 bool UDPServer::start() {
   running_ = true;
-  socket_->start(tag_);
+  if (!socket_->start(tag_)) {
+    log_event(tag_, "Error binding to socket");
+    return false;
+  }
   fd_ = socket_->get_fd();
 
-  std::cout << "[" << tag_ << "] Listening for iOS connections on port "
-            << std::dec << int(socket_->get_port()) << "..." << std::endl;
+  std::stringstream msg;
+  msg << "Listening on port " << std::dec << int(socket_->get_port()) << "...";
+
+  log_event(tag_, msg.str());
 
   loopThread_ = std::thread([this]() { server_loop(); });
 
@@ -224,7 +229,6 @@ void UDPServer::server_loop() {
     int activity = select(fd_ + 1, &readfds, nullptr, nullptr, &timeout);
     if (activity > 0 && FD_ISSET(fd_, &readfds)) {
 
-      // 1. Drain the data from the OS buffer immediately
       char buffer[2048];
       sockaddr_storage sender_addr{};
       socklen_t sender_len = sizeof(sender_addr);

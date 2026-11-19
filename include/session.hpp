@@ -10,13 +10,12 @@
 #include "pairing_manager.hpp"
 #include "plist_decoder.hpp"
 #include "plist_encoder.hpp"
-#include "ptp_timing.hpp"
 #include "srp.hpp"
+#include "timing.hpp"
 #include "tlv8.hpp"
 #include <atomic>
 
 #include <memory>
-#include <tuple>
 
 #define MAX_MSG_BUFFER_SIZE 2048
 
@@ -65,7 +64,7 @@ private:
   std::unique_ptr<TLV8Decoder> tlv8Decoder_;
   std::unique_ptr<TLV8Encoder> tlv8Encoder_;
   std::unique_ptr<FairPlayWrapper> fairPlayWrapper_;
-  std::unique_ptr<PTPTimingHandler> ptpHandler_;
+  std::unique_ptr<TimingHandler> ptpHandler_;
   std::unique_ptr<EventHandler> eventHandler_;
 
   std::shared_ptr<FeatureFlags> featureFlags_;

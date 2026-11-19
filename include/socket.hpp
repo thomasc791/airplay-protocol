@@ -65,7 +65,7 @@ private:
 class UDPServer {
 public:
   UDPServer(std::function<void(const char *data, size_t length,
-                               sockaddr_storage sender)>
+                               const sockaddr_storage &sender)>
                 handler,
             std::string tag = "UDPServer", uint64_t port = 0);
 
@@ -81,7 +81,8 @@ private:
   std::string tag_;
   std::atomic<bool> running_{false};
   std::thread loopThread_;
-  std::function<void(const char *data, size_t length, sockaddr_storage sender)>
+  std::function<void(const char *data, size_t length,
+                     const sockaddr_storage &sender)>
       handler_;
   std::unique_ptr<SocketResource> socket_;
 
