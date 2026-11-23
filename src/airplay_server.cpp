@@ -131,9 +131,9 @@ void AirPlayServer::handle_client(int clientID) {
   std::cout << "Created new RTSP handler for client with ID: " << clientID
             << std::endl
             << "Starting new RTSP parser..." << std::endl;
-  auto sessionHandler =
-      create_rtsp_parser(clientID, deviceID_, pi_, audioPlayer_, featureFlags_,
-                         statusFlags_, pairingManager_);
+  auto sessionHandler = create_rtsp_parser(
+      clientID, deviceID_, pi_, audioPlayer_, featureFlags_, statusFlags_,
+      pairingManager_, ptpEventHandler_, ptpGeneralHandler_);
   std::unique_ptr<CipherTransporter> cipherTransporter;
 
   char buffer[2048] = {0};

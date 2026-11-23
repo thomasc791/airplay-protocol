@@ -4,7 +4,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <iostream>
 #include <ranges>
 #include <tuple>
 #include <vector>
@@ -24,7 +23,9 @@ pwVal PlistDecoder::decode(char *plist, size_t len) {
 
   uint64_t rootOffset = offsets_[info_.topObject];
 
-  return read_dict(plist, rootOffset);
+  pointer_ = rootOffset;
+  auto [type, size] = get_type_size(plist);
+  return read_object(plist, type, size, rootOffset);
 }
 
 void PlistDecoder::read_trailer(char *input, size_t len) {
@@ -138,11 +139,9 @@ pwVal PlistDecoder::read_dict(char *plist, const size_t markerOffset) {
   read_write_objects(plist, dInfo.keyIndices, dInfo.keys);
   read_write_objects(plist, dInfo.valueIndices, dInfo.values);
 
-  pwVal::Dict dictionary(dInfo.keys.size());
-  for (auto &&[e, k, v] :
-       std::ranges::views::zip(dictionary, dInfo.keys, dInfo.values)) {
-
-    e = pwVal::Entry(k.stringVal, v);
+  pwVal::Dict dictionary;
+  for (auto &&[k, v] : std::ranges::views::zip(dInfo.keys, dInfo.values)) {
+    dictionary.emplace(k.stringVal, v);
   }
 
   return pwVal::dict(dictionary);
@@ -186,24 +185,6 @@ pwVal PlistDecoder::read_data(char *plist, const size_t size) {
     byte = (uint8_t)plist[pointer_++];
 
   return pwVal::data(data);
-}
-
-bool PlistDecoder::has_key(pwVal::Dict dictionary, const std::string key) {
-  for (const auto &entry : dictionary) {
-    if (entry.key == key)
-      return true;
-  }
-
-  return false;
-}
-
-pwVal PlistDecoder::get(pwVal::Dict dictionary, const std::string key) {
-  for (const auto &entry : dictionary) {
-    if (entry.key == key)
-      return entry.value;
-  }
-
-  return pwVal();
 }
 
 void PlistDecoder::read_be64(uint64_t &dst, uint8_t *src) {

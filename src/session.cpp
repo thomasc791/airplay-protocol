@@ -17,6 +17,7 @@
 #include <iostream>
 #include <memory>
 #include <ostream>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <sys/socket.h>
@@ -25,16 +26,19 @@
 
 constexpr std::string tag = "SessionHandler";
 
-SessionHandler::SessionHandler(int client_fd, std::string macAddress,
-                               std::string pi,
-                               const std::shared_ptr<AudioPlayer> &audioPlayer,
-                               std::shared_ptr<FeatureFlags> featureFlags,
-                               std::shared_ptr<StatusFlags> statusFlags,
-                               std::shared_ptr<PairingManager> pairingManager)
+SessionHandler::SessionHandler(
+    int client_fd, std::string macAddress, std::string pi,
+    const std::shared_ptr<AudioPlayer> &audioPlayer,
+    std::shared_ptr<FeatureFlags> featureFlags,
+    std::shared_ptr<StatusFlags> statusFlags,
+    std::shared_ptr<PairingManager> pairingManager,
+    std::shared_ptr<PTPEventHandler> ptpEventHandler,
+    std::shared_ptr<PTPGeneralHandler> ptpGeneralHandler)
     : running_{true}, clientID_(client_fd), contentLength_(), CSeq_(),
       bodyBuffer_(nullptr), msg_(nullptr), macAddress_(macAddress), pi_(pi),
       header_{}, featureFlags_(featureFlags), statusFlags_(statusFlags),
-      pairingManager_(pairingManager), audioPlayer_(audioPlayer) {
+      pairingManager_(pairingManager), audioPlayer_(audioPlayer),
+      ptpEventHandler_(ptpEventHandler), ptpGeneralHandler_(ptpGeneralHandler) {
   std::cout << "Created RTSP parser, listening to client with ID: " << client_fd
             << std::endl;
 
@@ -58,7 +62,7 @@ SessionHandler::~SessionHandler() {
   tlv8Encoder_.reset();
   pairingManager_.reset();
   fairPlayWrapper_.reset();
-  ptpHandler_.reset();
+  timingHandler_.reset();
   eventHandler_.reset();
   audioPlayer_.reset();
   for (auto &s : audioDataStreams_)
@@ -621,7 +625,7 @@ int SessionHandler::rtsp_setup() {
   u8Vec_t body;
   auto dictionary = plistDecoder_->decode(body_, contentLength_).dictVal;
 
-  if (!plistDecoder_->has_key(dictionary, "streams")) {
+  if (!dictionary.contains("streams")) {
     body = rtsp_setup_event_timing(dictionary);
   } else {
     body = rtsp_setup_media_stream(dictionary);
@@ -639,24 +643,43 @@ int SessionHandler::rtsp_setup() {
 u8Vec_t SessionHandler::rtsp_setup_event_timing(pwVal::Dict dictionary) {
   using V = PlistEncoder::Value;
 
-  ptpHandler_ = create_timing_handler();
+  timingHandler_ = create_timing_handler();
   eventHandler_ = create_event_handler();
 
-  ptpHandler_->start();
+  timingHandler_->start();
   eventHandler_->start();
 
   for (auto &e : dictionary) {
-    std::cout << e.key << std::endl;
-    std::cout << e.value.stringVal << std::endl;
-    for (const auto &es : e.value.dictVal) {
-      for (const auto &s : es.value.arrayVal) {
-        std::cout << s.stringVal << std::endl;
-      }
-    }
+    std::cout << e.first << std::endl;
+    std::cout << e.second.stringVal << std::endl;
   }
 
+  auto peerInfo = dictionary["timingPeerInfo"];
+  PeerInfo peer;
+
+  peer.id = peerInfo.dictVal["ID"].stringVal;
+  peer.clockId = peerInfo.dictVal["ClockID"].uintVal;
+  peer.portMatchOverride =
+      peerInfo.dictVal["SupportsClockPortMatchingOverride"].uintVal;
+
+  auto addressesArray = peerInfo.dictVal["Addresses"].arrayVal;
+  std::set<AddrKey> addresses;
+  for (const auto &e : addressesArray) {
+    auto addr = key_from_string(e.stringVal.c_str());
+    if (!addr) {
+      continue;
+    }
+
+    addresses.insert(addr.value());
+  }
+  peer.addrs = addresses;
+
+  std::cout << "Clock id:" << peer.clockId.value() << std::endl;
+  ptpEventHandler_->set_peers(peer);
+  ptpGeneralHandler_->set_peers(peer);
+
   std::vector<uint8_t> bplistPayload = plistEncoder_->serialize(
-      V::dict({{"timingPort", pwVal::uint(ptpHandler_->get_port())},
+      V::dict({{"timingPort", pwVal::uint(timingHandler_->get_port())},
                {"eventPort", pwVal::uint(eventHandler_->get_port())}}));
 
   return bplistPayload;
@@ -665,29 +688,27 @@ u8Vec_t SessionHandler::rtsp_setup_event_timing(pwVal::Dict dictionary) {
 u8Vec_t SessionHandler::rtsp_setup_media_stream(pwVal::Dict dictionary) {
   u8Vec_t body = {};
 
-  auto streams = plistDecoder_->get(dictionary, "streams");
+  auto streams = dictionary["streams"];
   auto incomingStreamDict = streams.arrayVal[0].dictVal;
 
-  auto streamType = plistDecoder_->get(incomingStreamDict, "type").uintVal;
+  auto streamType = incomingStreamDict["type"].uintVal;
 
   AudioSetup setup(incomingStreamDict);
 
   for (auto &e : incomingStreamDict) {
-    std::cout << e.key << std::endl;
-    if (e.key == "audioFormat")
-      std::cout << e.value.uintVal << std::endl;
+    std::cout << e.first << std::endl;
+    if (e.first == "audioFormat")
+      std::cout << e.second.uintVal << std::endl;
   }
 
   std::cout << "Type: " << streamType << std::endl;
 
   if (streamType == 130) {
     body = rtsp_setup_control_stream(std::move(setup));
-  } else if (streamType == 96 ||
-             plistDecoder_->has_key(incomingStreamDict, "ekey")) {
+  } else if (streamType == 96 || incomingStreamDict.contains("ekey")) {
     body = rtsp_setup_streams(incomingStreamDict, std::move(setup),
                               Protocol::UDP, Protocol::UDP);
-  } else if (streamType == 103 ||
-             plistDecoder_->has_key(incomingStreamDict, "shk")) {
+  } else if (streamType == 103 || incomingStreamDict.contains("shk")) {
     body = rtsp_setup_streams(incomingStreamDict, std::move(setup),
                               Protocol::TCP, Protocol::UDP);
   }
@@ -712,8 +733,8 @@ u8Vec_t SessionHandler::rtsp_setup_control_stream(AudioSetup setup) {
 
   auto &audioControl =
       audioControlStreams_[indexControl].create(Protocol::UDP, id);
-  streamDict.push_back({"controlPort", pwVal::uint(audioControl->get_port())});
-  streamDict.push_back({"streamID", pwVal::uint(id)});
+  streamDict.emplace("controlPort", pwVal::uint(audioControl->get_port()));
+  streamDict.emplace("streamID", pwVal::uint(id));
 
   std::cout << "Created stream with ID: " << id << std::endl;
 
@@ -721,7 +742,7 @@ u8Vec_t SessionHandler::rtsp_setup_control_stream(AudioSetup setup) {
   streamsArray.push_back(pwVal::dict(streamDict));
 
   pwVal::Dict rootDict;
-  rootDict.push_back({"streams", pwVal::array(streamsArray)});
+  rootDict.emplace("streams", pwVal::array(streamsArray));
 
   return plistEncoder_->serialize(pwVal::dict(rootDict));
 }
@@ -737,7 +758,7 @@ u8Vec_t SessionHandler::rtsp_setup_streams(pwVal::Dict incomingStreamDict,
     std::cerr << "Maximum concurrent streams reached!" << std::endl;
   }
 
-  u8Vec_t shk = plistDecoder_->get(incomingStreamDict, "shk").dataVal;
+  u8Vec_t shk = incomingStreamDict["shk"].dataVal;
 
   audioPlayer_->set_latency_max(setup.latencyMax);
 
@@ -757,7 +778,7 @@ u8Vec_t SessionHandler::rtsp_setup_streams(pwVal::Dict incomingStreamDict,
   streamsArray.push_back(pwVal::dict(streamDict));
 
   pwVal::Dict rootDict;
-  rootDict.push_back({"streams", pwVal::array(streamsArray)});
+  rootDict.emplace("streams", pwVal::array(streamsArray));
 
   return plistEncoder_->serialize(pwVal::dict(rootDict));
 }
@@ -770,8 +791,8 @@ int SessionHandler::rtsp_teardown() {
 
   bool tearDownAudio = false;
 
-  if (plistDecoder_->has_key(dictionary, "streams")) {
-    auto streams = plistDecoder_->get(dictionary, "streams");
+  if (dictionary.contains("streams")) {
+    auto streams = dictionary["streams"];
     for (auto &stream : streams.arrayVal) {
       tearDownAudio |= rtsp_new_stream(stream.dictVal);
     }
@@ -791,8 +812,8 @@ int SessionHandler::rtsp_teardown() {
 }
 
 bool SessionHandler::rtsp_new_stream(PlistEncoder::Value::Dict dictionary) {
-  uint64_t currentID = plistDecoder_->get(dictionary, "streamID").uintVal;
-  uint64_t type = plistDecoder_->get(dictionary, "type").uintVal;
+  uint64_t currentID = dictionary["streamID"].uintVal;
+  uint64_t type = dictionary["type"].uintVal;
 
   int indexAudio = -1;
   int indexControl = -1;
@@ -847,20 +868,28 @@ int SessionHandler::rtsp_record() {
 
 int SessionHandler::rtsp_post_feedback() { return rtsp_empty_message(); }
 int SessionHandler::rtsp_post_audiomode() { return rtsp_empty_message(); }
-int SessionHandler::rtsp_set_peers() { return rtsp_empty_message(); }
+int SessionHandler::rtsp_set_peers() {
+  auto peers = plistDecoder_->decode(body_, contentLength_).arrayVal;
+
+  for (const auto &e : peers) {
+    std::cout << e.stringVal << std::endl;
+  }
+
+  return rtsp_empty_message();
+}
 
 int SessionHandler::rtsp_set_rate_anchortime() {
   auto dictionary = plistDecoder_->decode(body_, contentLength_).dictVal;
 
-  if (!plistDecoder_->has_key(dictionary, "rate")) {
+  if (!dictionary.contains("rate")) {
     return rtsp_empty_message();
   }
 
-  auto rate = plistDecoder_->get(dictionary, "rate").uintVal;
+  auto rate = dictionary["rate"].uintVal;
   log_event("ANCHORRATE", std::to_string(rate));
 
   for (auto e : dictionary) {
-    std::cout << e.key << std::endl;
+    std::cout << e.first << std::endl;
   }
 
   switch (rate) {
@@ -879,8 +908,8 @@ int SessionHandler::rtsp_set_rate_anchortime() {
 int SessionHandler::rtsp_flush_buffered() {
   auto dictionary = plistDecoder_->decode(body_, contentLength_).dictVal;
 
-  flushUntilSeq_ = plistDecoder_->get(dictionary, "flushUntilSeq").uintVal;
-  flushUntilTS_ = plistDecoder_->get(dictionary, "flushUntilTS").uintVal;
+  flushUntilSeq_ = dictionary["flushUntilSeq"].uintVal;
+  flushUntilTS_ = dictionary["flushUntilTS"].uintVal;
 
   audioPlayer_->flush(flushUntilSeq_);
   return rtsp_empty_message();
@@ -1056,8 +1085,10 @@ create_rtsp_parser(int clientID, std::string macAddress, std::string pi,
                    const std::shared_ptr<AudioPlayer> &audioPlayer,
                    std::shared_ptr<FeatureFlags> featureFlags,
                    std::shared_ptr<StatusFlags> statusFlags,
-                   std::shared_ptr<PairingManager> pairingManager) {
-  return std::make_shared<SessionHandler>(clientID, macAddress, pi, audioPlayer,
-                                          featureFlags, statusFlags,
-                                          pairingManager);
+                   std::shared_ptr<PairingManager> pairingManager,
+                   std::shared_ptr<PTPEventHandler> ptpEventHandler,
+                   std::shared_ptr<PTPGeneralHandler> ptpGeneralHandler) {
+  return std::make_shared<SessionHandler>(
+      clientID, macAddress, pi, audioPlayer, featureFlags, statusFlags,
+      pairingManager, ptpEventHandler, ptpGeneralHandler);
 }

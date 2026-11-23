@@ -1,7 +1,9 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -13,7 +15,7 @@ public:
   struct Value {
     using Array = std::vector<Value>;
     struct Entry;
-    using Dict = std::vector<Entry>;
+    using Dict = std::map<std::string, Value>;
 
     enum class Type { Bool, UInt, Data, String, Array, Dict };
     Type type;
@@ -54,11 +56,6 @@ private:
                     uint64_t numObjects, uint64_t topObject,
                     uint64_t offsetTableOffset);
   void writeBE64(uint8_t *dst, uint64_t val);
-};
-
-struct PlistEncoder::Value::Entry {
-  std::string key;
-  Value value;
 };
 
 std::unique_ptr<PlistEncoder> create_plist_encoder();

@@ -85,10 +85,10 @@ size_t PlistEncoder::flattenValue(const pwVal &val) {
   if (val.type == pwVal::Type::Dict) {
     // bplist requires ALL keys first, then ALL values
     for (const auto &pair : val.dictVal) {
-      refs.push_back(flattenValue(pwVal::string(pair.key)));
+      refs.push_back(flattenValue(pwVal::string(pair.first)));
     }
     for (const auto &pair : val.dictVal) {
-      refs.push_back(flattenValue(pair.value));
+      refs.push_back(flattenValue(pair.second));
     }
   } else if (val.type == pwVal::Type::Array) {
     for (const auto &e : val.arrayVal) {

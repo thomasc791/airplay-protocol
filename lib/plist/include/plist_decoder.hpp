@@ -15,8 +15,6 @@ public:
 
   pwVal decode(char *plist, size_t len);
   u8Vec_t serialize(const pwVal &root);
-  static bool has_key(pwVal::Dict dictionary, const std::string key);
-  static pwVal get(pwVal::Dict dictionary, const std::string key);
 
 private:
   struct trailer_t {

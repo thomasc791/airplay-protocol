@@ -10,6 +10,7 @@
 #include "pairing_manager.hpp"
 #include "plist_decoder.hpp"
 #include "plist_encoder.hpp"
+#include "ptp_timing.hpp"
 #include "srp.hpp"
 #include "timing.hpp"
 #include "tlv8.hpp"
@@ -25,7 +26,9 @@ public:
                  const std::shared_ptr<AudioPlayer> &audioPlayer,
                  std::shared_ptr<FeatureFlags> featureFlags,
                  std::shared_ptr<StatusFlags> statusFlags,
-                 std::shared_ptr<PairingManager> pairingManager);
+                 std::shared_ptr<PairingManager> pairingManager,
+                 std::shared_ptr<PTPEventHandler> ptpEventHandler,
+                 std::shared_ptr<PTPGeneralHandler> ptpGeneralHandler);
   ~SessionHandler();
 
   int set_client(int currentClient);
@@ -64,13 +67,16 @@ private:
   std::unique_ptr<TLV8Decoder> tlv8Decoder_;
   std::unique_ptr<TLV8Encoder> tlv8Encoder_;
   std::unique_ptr<FairPlayWrapper> fairPlayWrapper_;
-  std::unique_ptr<TimingHandler> ptpHandler_;
+  std::unique_ptr<TimingHandler> timingHandler_;
   std::unique_ptr<EventHandler> eventHandler_;
 
   std::shared_ptr<FeatureFlags> featureFlags_;
   std::shared_ptr<StatusFlags> statusFlags_;
   std::shared_ptr<PairingManager> pairingManager_;
   std::shared_ptr<AudioPlayer> audioPlayer_;
+
+  std::shared_ptr<PTPEventHandler> ptpEventHandler_;
+  std::shared_ptr<PTPGeneralHandler> ptpGeneralHandler_;
 
   uint32_t get_stream_id() { return ++streamID; }
   int get_content_length();
@@ -134,4 +140,6 @@ create_rtsp_parser(int clientID, std::string macAddress, std::string pi,
                    const std::shared_ptr<AudioPlayer> &audioPlayer,
                    std::shared_ptr<FeatureFlags> featureFlags,
                    std::shared_ptr<StatusFlags> statusFlags,
-                   std::shared_ptr<PairingManager> pairingManager);
+                   std::shared_ptr<PairingManager> pairingManager,
+                   std::shared_ptr<PTPEventHandler> ptpEventHandler,
+                   std::shared_ptr<PTPGeneralHandler> ptpGeneralHandler);

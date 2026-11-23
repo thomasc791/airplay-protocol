@@ -183,14 +183,14 @@ UDPServer::~UDPServer() { stop(); }
 void UDPServer::stop() {
   running_ = false;
 
+  if (loopThread_.joinable()) {
+    loopThread_.join();
+  }
+
   if (fd_ >= 0) {
     shutdown(fd_, SHUT_RDWR);
     close(fd_);
     fd_ = -1;
-  }
-
-  if (loopThread_.joinable()) {
-    loopThread_.join();
   }
 
   if (socket_) {

@@ -12,32 +12,32 @@ constexpr size_t BUFFER_SIZE = 0x400000;
 
 AudioSetup::AudioSetup(const PlistEncoder::Value::Dict &dictionary) {
   for (const auto &entry : dictionary) {
-    if (entry.key == "audioFormat") {
-      this->audioFormat = entry.value.uintVal;
-    } else if (entry.key == "supportsDynamicStreamID") {
-      this->supportsDynamicStreamID = entry.value.boolVal;
-    } else if (entry.key == "streamConnectionID") {
-      this->streamConnectionID = entry.value.uintVal;
-    } else if (entry.key == "ct") {
-      this->ct = entry.value.uintVal;
-    } else if (entry.key == "audioMode") {
-      this->audioMode = entry.value.stringVal;
-    } else if (entry.key == "spf") {
-      this->spf = static_cast<uint32_t>(entry.value.uintVal);
-    } else if (entry.key == "controlPort") {
-      this->controlPort = static_cast<uint16_t>(entry.value.uintVal);
-    } else if (entry.key == "latencyMax") {
-      this->latencyMax = static_cast<uint32_t>(entry.value.uintVal);
-    } else if (entry.key == "isMedia") {
-      this->isMedia = entry.value.boolVal;
-    } else if (entry.key == "type") {
-      this->type = static_cast<uint8_t>(entry.value.uintVal);
-    } else if (entry.key == "sr") {
-      this->sr = entry.value.uintVal;
-    } else if (entry.key == "shk") {
-      this->shk = entry.value.dataVal;
-    } else if (entry.key == "latencyMin") {
-      this->latencyMin = static_cast<uint32_t>(entry.value.uintVal);
+    if (entry.first == "audioFormat") {
+      this->audioFormat = entry.second.uintVal;
+    } else if (entry.first == "supportsDynamicStreamID") {
+      this->supportsDynamicStreamID = entry.second.boolVal;
+    } else if (entry.first == "streamConnectionID") {
+      this->streamConnectionID = entry.second.uintVal;
+    } else if (entry.first == "ct") {
+      this->ct = entry.second.uintVal;
+    } else if (entry.first == "audioMode") {
+      this->audioMode = entry.second.stringVal;
+    } else if (entry.first == "spf") {
+      this->spf = static_cast<uint32_t>(entry.second.uintVal);
+    } else if (entry.first == "controlPort") {
+      this->controlPort = static_cast<uint16_t>(entry.second.uintVal);
+    } else if (entry.first == "latencyMax") {
+      this->latencyMax = static_cast<uint32_t>(entry.second.uintVal);
+    } else if (entry.first == "isMedia") {
+      this->isMedia = entry.second.boolVal;
+    } else if (entry.first == "type") {
+      this->type = static_cast<uint8_t>(entry.second.uintVal);
+    } else if (entry.first == "sr") {
+      this->sr = entry.second.uintVal;
+    } else if (entry.first == "shk") {
+      this->shk = entry.second.dataVal;
+    } else if (entry.first == "latencyMin") {
+      this->latencyMin = static_cast<uint32_t>(entry.second.uintVal);
     }
   }
 }
