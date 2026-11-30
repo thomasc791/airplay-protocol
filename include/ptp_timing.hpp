@@ -51,7 +51,10 @@ private:
   std::atomic<bool> running_{false};
 
   struct timespec time_;
-  std::map<uint64_t, PeerInfo> peers;
+  std::map<uint64_t, PeerInfo> peers_;
+  std::map<AddrKey, uint64_t> addrToClock_;
+  std::set<AddrKey> trustedAddrs_;
+  std::mutex peersMutex_;
 
   void handle_ptp_event(const char *data, size_t length,
                         const sockaddr_storage &sender);
@@ -75,7 +78,10 @@ private:
   std::atomic<bool> running_{false};
 
   struct timespec time_;
-  std::map<uint64_t, PeerInfo> peers;
+  std::map<uint64_t, PeerInfo> peers_;
+  std::map<AddrKey, uint64_t> addrToClock_;
+  std::set<AddrKey> trustedAddrs_;
+  std::mutex peersMutex_;
 
   void handle_ptp_general(const char *data, size_t length,
                           const sockaddr_storage &sender);

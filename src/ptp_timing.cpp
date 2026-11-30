@@ -39,13 +39,17 @@ void PTPEventHandler::start() { listener_->start(); };
 
 void PTPEventHandler::set_peers(PeerInfo peer) {
   if (peer.clockId.has_value()) {
-    peers.emplace(peer.clockId.value(), peer);
+    peers_.emplace(peer.clockId.value(), peer);
   }
 }
 
 void PTPEventHandler::handle_ptp_event(const char *data, size_t length,
                                        const sockaddr_storage &sender) {
   clock_gettime(CLOCK_MONOTONIC, &time_);
+
+  AddrKey addr = key_from_sockaddr(sender);
+  if (!trustedAddrs_.contains(addr))
+    return;
 
   PTPHeader header;
   std::span<const uint8_t> pkt(reinterpret_cast<const uint8_t *>(data), length);
@@ -65,7 +69,7 @@ void PTPEventHandler::handle_ptp_event(const char *data, size_t length,
   case 0x1:
     break;
   }
-  log_event(tagEvent, peers[header.clockId].id);
+  log_event(tagEvent, peers_[header.clockId].id);
 }
 
 std::shared_ptr<PTPEventHandler> create_ptp_event_handler() {
@@ -89,7 +93,7 @@ void PTPGeneralHandler::start() { listener_->start(); };
 
 void PTPGeneralHandler::set_peers(PeerInfo peer) {
   if (peer.clockId.has_value()) {
-    peers.emplace(peer.clockId.value(), peer);
+    peers_.insert_or_assign(peer.clockId.value(), peer);
   }
 }
 
@@ -97,9 +101,9 @@ void PTPGeneralHandler::handle_ptp_general(const char *data, size_t length,
                                            const sockaddr_storage &sender) {
   clock_gettime(CLOCK_MONOTONIC, &time_);
 
-  std::string addr = addr_to_string(sender, nullptr);
-  // if (!peers.contains(addr))
-  //   return;
+  AddrKey addr = key_from_sockaddr(sender);
+  if (!trustedAddrs_.contains(addr))
+    return;
 
   PTPHeader header;
   std::span<const uint8_t> pkt(reinterpret_cast<const uint8_t *>(data), length);
@@ -121,7 +125,7 @@ void PTPGeneralHandler::handle_ptp_general(const char *data, size_t length,
   }
 
   std::cout << "Clock id:" << header.clockId << std::endl;
-  log_event(tagGeneral, peers[header.clockId].id);
+  log_event(tagGeneral, peers_[header.clockId].id);
 }
 
 std::shared_ptr<PTPGeneralHandler> create_ptp_general_handler() {
