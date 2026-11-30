@@ -6,6 +6,7 @@
 #include <ctime>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <netinet/in.h>
 #include <sys/socket.h>
 
@@ -22,11 +23,14 @@ static inline uint64_t rd64(const uint8_t *p) {
   return v;
 }
 
-PTPEventHandler::PTPEventHandler() {
+PTPEventHandler::PTPEventHandler(std::shared_ptr<PTPContext> context)
+    : context_(context) {
   auto callback = [this](const char *data, size_t length,
                          sockaddr_storage sender) {
     this->handle_ptp_event(data, length, sender);
   };
+  clockID_ = mac_to_clock_id(get_system_mac_address());
+
   listener_ = std::make_unique<UDPServer>(callback, "PTPEventHandler", 319);
 }
 
@@ -38,9 +42,27 @@ PTPEventHandler::~PTPEventHandler() {
 void PTPEventHandler::start() { listener_->start(); };
 
 void PTPEventHandler::set_peers(PeerInfo peer) {
-  if (peer.clockId.has_value()) {
-    peers_.emplace(peer.clockId.value(), peer);
+  if (!peer.clockId.has_value()) {
+    return;
   }
+
+  {
+    std::lock_guard<std::mutex> lock(peersMutex_);
+
+    for (const auto &addr : peer.addrs) {
+      trustedAddrs_.insert(addr);
+      addrToClock_[addr] = peer.clockId.value();
+    }
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(context_->stateMutex);
+
+    context_->peers.insert_or_assign(peer.clockId.value(), peer);
+  }
+
+  log_event(tagEvent, "inserted ID:");
+  std::cout << peer.clockId.value() << std::endl;
 }
 
 void PTPEventHandler::handle_ptp_event(const char *data, size_t length,
@@ -48,8 +70,12 @@ void PTPEventHandler::handle_ptp_event(const char *data, size_t length,
   clock_gettime(CLOCK_MONOTONIC, &time_);
 
   AddrKey addr = key_from_sockaddr(sender);
-  if (!trustedAddrs_.contains(addr))
-    return;
+  {
+    std::lock_guard<std::mutex> lock(peersMutex_);
+
+    if (!trustedAddrs_.contains(addr))
+      return;
+  }
 
   PTPHeader header;
   std::span<const uint8_t> pkt(reinterpret_cast<const uint8_t *>(data), length);
@@ -57,30 +83,34 @@ void PTPEventHandler::handle_ptp_event(const char *data, size_t length,
   if (err < 0) {
     return;
   }
-  auto body = pkt.subspan(34);
-  PTPTimestamp ts;
   switch (header.messageType) {
-  case 0x0:
-    err = parse_origin_timestamp(body, ts);
-    if (err < 0) {
-      return;
+  case Sync: {
+    int64_t t2_ns = (int64_t(time_.tv_sec) * 1000000000LL) + time_.tv_nsec;
+    {
+      std::lock_guard<std::mutex> lock(context_->stateMutex);
+      context_->t2TS[header.sequenceId] = t2_ns;
     }
     break;
-  case 0x1:
+  }
+  case DelayReq:
     break;
   }
-  log_event(tagEvent, peers_[header.clockId].id);
 }
 
-std::shared_ptr<PTPEventHandler> create_ptp_event_handler() {
-  return std::make_shared<PTPEventHandler>();
+std::shared_ptr<PTPEventHandler>
+create_ptp_event_handler(std::shared_ptr<PTPContext> context) {
+  return std::make_shared<PTPEventHandler>(context);
 }
 
-PTPGeneralHandler::PTPGeneralHandler() {
+PTPGeneralHandler::PTPGeneralHandler(std::shared_ptr<PTPContext> context)
+    : context_(context) {
   auto callback = [this](const char *data, size_t length,
                          sockaddr_storage sender) {
     this->handle_ptp_general(data, length, sender);
   };
+
+  clockID_ = mac_to_clock_id(get_system_mac_address());
+
   listener_ = std::make_unique<UDPServer>(callback, "PTPGeneralHandler", 320);
 }
 
@@ -92,9 +122,27 @@ PTPGeneralHandler::~PTPGeneralHandler() {
 void PTPGeneralHandler::start() { listener_->start(); };
 
 void PTPGeneralHandler::set_peers(PeerInfo peer) {
-  if (peer.clockId.has_value()) {
-    peers_.insert_or_assign(peer.clockId.value(), peer);
+  if (!peer.clockId.has_value()) {
+    return;
   }
+
+  {
+    std::lock_guard<std::mutex> lock(peersMutex_);
+
+    for (const auto &addr : peer.addrs) {
+      trustedAddrs_.insert(addr);
+      addrToClock_[addr] = peer.clockId.value();
+    }
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(context_->stateMutex);
+
+    context_->peers.insert_or_assign(peer.clockId.value(), peer);
+  }
+
+  log_event(tagGeneral, "inserted ID:");
+  std::cout << peer.clockId.value() << std::endl;
 }
 
 void PTPGeneralHandler::handle_ptp_general(const char *data, size_t length,
@@ -102,8 +150,12 @@ void PTPGeneralHandler::handle_ptp_general(const char *data, size_t length,
   clock_gettime(CLOCK_MONOTONIC, &time_);
 
   AddrKey addr = key_from_sockaddr(sender);
-  if (!trustedAddrs_.contains(addr))
-    return;
+  {
+    std::lock_guard<std::mutex> lock(peersMutex_);
+
+    if (!trustedAddrs_.contains(addr))
+      return;
+  }
 
   PTPHeader header;
   std::span<const uint8_t> pkt(reinterpret_cast<const uint8_t *>(data), length);
@@ -113,23 +165,54 @@ void PTPGeneralHandler::handle_ptp_general(const char *data, size_t length,
   }
   auto body = pkt.subspan(34);
   PTPTimestamp ts;
+  err = parse_origin_timestamp(body, ts);
+  if (err < 0) {
+    return;
+  }
   switch (header.messageType) {
-  case 0x0:
-    err = parse_origin_timestamp(body, ts);
-    if (err < 0) {
-      return;
+  case FollowUp: {
+    int64_t t1_ns = (int64_t(ts.seconds) * 1000000000LL) + ts.nanos;
+    {
+      std::lock_guard<std::mutex> lock(context_->stateMutex);
+
+      auto it = context_->t2TS.find(header.sequenceId);
+      if (it == context_->t2TS.end()) {
+        return;
+      }
+      int64_t t2_ns = context_->t2TS[header.sequenceId];
+
+      context_->t2TS.erase(it);
+      context_->m2sDelay = t2_ns - t1_ns;
     }
     break;
-  case 0x1:
+  }
+  case DelayResp: {
+    int64_t t4_ns = (int64_t(ts.seconds) * 1000000000LL) + ts.nanos;
+    {
+      std::lock_guard<std::mutex> lock(context_->stateMutex);
+
+      auto it = context_->t3TS.find(header.sequenceId);
+      if (it == context_->t3TS.end()) {
+        return;
+      }
+      int64_t t3_ns = context_->t3TS[header.sequenceId];
+
+      context_->t3TS.erase(it);
+
+      context_->s2mDelay = t4_ns - t3_ns;
+      int64_t meanDelay = (context_->m2sDelay + context_->s2mDelay) / 2;
+      context_->current_clock_offset = context_->m2sDelay - meanDelay;
+    }
     break;
   }
-
-  std::cout << "Clock id:" << header.clockId << std::endl;
-  log_event(tagGeneral, peers_[header.clockId].id);
+  case Announce:
+    break;
+  }
 }
 
-std::shared_ptr<PTPGeneralHandler> create_ptp_general_handler() {
-  return std::make_shared<PTPGeneralHandler>();
+std::shared_ptr<PTPGeneralHandler>
+create_ptp_general_handler(std::shared_ptr<PTPContext> context) {
+  return std::make_shared<PTPGeneralHandler>(context);
 }
 
 std::string addr_to_string(const sockaddr_storage &sender, uint16_t *port) {
@@ -223,6 +306,77 @@ AddrKey key_from_sockaddr(const sockaddr_storage &ss) {
   if (ss.ss_family == AF_INET6) {
     auto *a6 = reinterpret_cast<const sockaddr_in6 *>(&ss);
     std::memcpy(k.data(), &a6->sin6_addr, 16);
+  } else if (ss.ss_family == AF_INET) {
+    auto *a4 = reinterpret_cast<const sockaddr_in *>(&ss);
+    k[10] = k[11] = 0xff;
+    std::memcpy(&k[12], &a4->sin_addr, 4);
   }
   return k;
+}
+std::array<uint8_t, 44> build_delay_req(uint8_t transportSpecific,
+                                        uint8_t domain, uint64_t localClockId,
+                                        uint16_t localPortNumber,
+                                        uint16_t sequenceId) {
+  std::array<uint8_t, 44>
+      pkt{}; // Zero-initializes header reserved fields and 10-byte timestamp
+
+  pkt[0] = static_cast<uint8_t>((transportSpecific & 0xF0) |
+                                0x01); // Delay_Req = 0x1
+  pkt[1] = 0x02;                       // PTPv2
+
+  // messageLength = 44 (big-endian)
+  pkt[2] = 0x00;
+  pkt[3] = 0x2C;
+
+  pkt[4] = domain;
+  pkt[5] = 0x00;
+
+  // flagField = 0x0400 (Unicast)
+  pkt[6] = 0x04;
+  pkt[7] = 0x00;
+
+  // Bytes 8..19 remain 0 (correctionField + reserved)
+
+  // sourcePortIdentity.clockIdentity (bytes 20..27, big-endian)
+  for (int i = 0; i < 8; ++i) {
+    pkt[20 + i] = static_cast<uint8_t>((localClockId >> (56 - i * 8)) & 0xFF);
+  }
+
+  // sourcePortIdentity.portNumber (bytes 28..29, big-endian)
+  pkt[28] = static_cast<uint8_t>((localPortNumber >> 8) & 0xFF);
+  pkt[29] = static_cast<uint8_t>(localPortNumber & 0xFF);
+
+  // sequenceId (bytes 30..31, big-endian)
+  pkt[30] = static_cast<uint8_t>((sequenceId >> 8) & 0xFF);
+  pkt[31] = static_cast<uint8_t>(sequenceId & 0xFF);
+
+  pkt[32] = 0x01; // controlField: 1 = Delay_Req
+  pkt[33] = 0x7F; // logMessageInterval: 0x7F for unicast
+
+  // Bytes 34..43 remain 0 (originTimestamp)
+  return pkt;
+}
+
+uint64_t mac_to_clock_id(const std::string &mac_str) {
+  unsigned int mac[6];
+
+  if (std::sscanf(mac_str.c_str(), "%02x:%02x:%02x:%02x:%02x:%02x", &mac[0],
+                  &mac[1], &mac[2], &mac[3], &mac[4], &mac[5]) != 6) {
+    return 0;
+  }
+
+  uint64_t clock_id = 0;
+
+  clock_id |= (static_cast<uint64_t>(mac[0]) << 56);
+  clock_id |= (static_cast<uint64_t>(mac[1]) << 48);
+  clock_id |= (static_cast<uint64_t>(mac[2]) << 40);
+
+  clock_id |= (static_cast<uint64_t>(0xFF) << 32);
+  clock_id |= (static_cast<uint64_t>(0xFE) << 24);
+
+  clock_id |= (static_cast<uint64_t>(mac[3]) << 16);
+  clock_id |= (static_cast<uint64_t>(mac[4]) << 8);
+  clock_id |= (static_cast<uint64_t>(mac[5]));
+
+  return clock_id;
 }

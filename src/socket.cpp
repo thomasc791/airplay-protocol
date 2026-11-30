@@ -216,6 +216,25 @@ bool UDPServer::start() {
   return true;
 }
 
+ssize_t UDPServer::send_to(const void *data, size_t length,
+                           const sockaddr_storage &dest) const {
+  if (!running_ || fd_ < 0) {
+    return -1;
+  }
+
+  socklen_t destLen = 0;
+  if (dest.ss_family == AF_INET6) {
+    destLen = sizeof(sockaddr_in6);
+  } else if (dest.ss_family == AF_INET) {
+    destLen = sizeof(sockaddr_in);
+  } else {
+    return -1;
+  }
+
+  return sendto(fd_, data, length, 0,
+                reinterpret_cast<const struct sockaddr *>(&dest), destLen);
+}
+
 void UDPServer::server_loop() {
   while (running_) {
     fd_set readfds;

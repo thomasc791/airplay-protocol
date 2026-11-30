@@ -75,6 +75,8 @@ public:
   bool is_running() { return socket_->is_running(); }
   bool start();
   void stop();
+  ssize_t send_to(const void *data, size_t length,
+                  const sockaddr_storage &dest) const;
 
 private:
   int fd_;

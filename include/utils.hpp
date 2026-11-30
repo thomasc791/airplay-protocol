@@ -19,6 +19,8 @@ template <class T> std::string chars_to_hex(const std::vector<T> &data) {
 
 std::string chars_to_hex_c(const uint8_t *data, size_t len);
 
+std::string get_system_mac_address();
+
 template <typename T> std::vector<uint8_t> lil_endian(T num) {
   size_t numBytes = sizeof(T) / sizeof(uint8_t);
   std::vector<uint8_t> lilEndianVec(numBytes);

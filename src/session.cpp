@@ -654,15 +654,19 @@ u8Vec_t SessionHandler::rtsp_setup_event_timing(pwVal::Dict dictionary) {
     std::cout << e.second.stringVal << std::endl;
   }
 
-  auto peerInfo = dictionary["timingPeerInfo"];
+  auto peerInfo = dictionary["timingPeerInfo"].dictVal;
   PeerInfo peer;
 
-  peer.id = peerInfo.dictVal["ID"].stringVal;
-  peer.clockId = peerInfo.dictVal["ClockID"].uintVal;
-  peer.portMatchOverride =
-      peerInfo.dictVal["SupportsClockPortMatchingOverride"].uintVal;
+  for (const auto &e : peerInfo) {
+    std::cout << e.first << std::endl;
+  }
 
-  auto addressesArray = peerInfo.dictVal["Addresses"].arrayVal;
+  peer.id = peerInfo["ID"].stringVal;
+  peer.clockId = peerInfo["ClockID"].uintVal;
+  peer.portMatchOverride =
+      peerInfo["SupportsClockPortMatchingOverride"].uintVal;
+
+  auto addressesArray = peerInfo["Addresses"].arrayVal;
   std::set<AddrKey> addresses;
   for (const auto &e : addressesArray) {
     auto addr = key_from_string(e.stringVal.c_str());
@@ -674,6 +678,7 @@ u8Vec_t SessionHandler::rtsp_setup_event_timing(pwVal::Dict dictionary) {
   }
   peer.addrs = addresses;
 
+  std::cout << "ID: " << peer.id << std::endl;
   std::cout << "Clock id:" << peer.clockId.value() << std::endl;
   ptpEventHandler_->set_peers(peer);
   ptpGeneralHandler_->set_peers(peer);
