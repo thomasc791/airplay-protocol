@@ -777,6 +777,8 @@ u8Vec_t SessionHandler::rtsp_setup_streams(pwVal::Dict incomingStreamDict,
 
   audioPlayer_->set_latency_max(setup.latencyMax);
 
+  audioPlayer_->reset();
+
   auto &audioData = audioDataStreams_[indexData].create(
       audioPlayer_, id, setup.audioFormat, shk, dataProto);
   auto &audioControl =

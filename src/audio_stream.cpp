@@ -1,5 +1,6 @@
 #include "audio_stream.hpp"
 #include "utils.hpp"
+#include "ptp_timing.hpp"
 
 #include <cstddef>
 #include <cstring>
@@ -191,60 +192,69 @@ uint32_t AudioDataHandler::extract_size_from_header(const u8Vec_t &header) {
 
 void AudioDataHandler::handle_udp_data(const char *data, size_t length,
                                        sockaddr_storage) {
-  static int rx = 0, badLen = 0, noCrypt = 0, noDecode = 0, pushed = 0;
-  static int64_t lastReport = 0;
-  if (int64_t now = ptp_local_now_ns(); now - lastReport > 2'000'000'000LL) {
-    log_event("UDPData", "rx " + std::to_string(rx) + ", bad length " +
-                             std::to_string(badLen) + ", no context/decrypt " +
-                             std::to_string(noCrypt) + ", decode failed " +
-                             std::to_string(noDecode) + ", pushed " +
-                             std::to_string(pushed));
-    lastReport = now;
-  }
-  ++rx;
+  process_rtp_packet(reinterpret_cast<const uint8_t *>(data), length);
+}
 
-  if (correctContext_ < 0) {
-    ++noCrypt;
+void AudioDataHandler::set_resend_requester(ResendRequester f) {
+  std::lock_guard<std::mutex> lock(packetMutex_);
+  requestResend_ = std::move(f);
+}
+
+// Gaps bigger than this are a jump (seek/flush), not packet loss.
+constexpr int16_t kMaxResendGap = 64;
+
+void AudioDataHandler::process_rtp_packet(const uint8_t *p, size_t length) {
+  if (correctContext_ < 0 || length < 38 || length > BUFFER_SIZE)
     return;
-  }
 
-  if (length < 38 || length > BUFFER_SIZE) {
-    ++badLen;
-    return;
-  }
-
-  auto *p = reinterpret_cast<const uint8_t *>(data);
   uint16_t sequence = uint16_t(p[2] << 8 | p[3]);
   uint32_t timestamp = uint32_t(p[4]) << 24 | uint32_t(p[5]) << 16 |
                        uint32_t(p[6]) << 8 | uint32_t(p[7]);
 
-  std::memcpy(tag_.data(), data + length - 24, 16);
-  std::memcpy(nonce.data() + 4, data + length - 8, 8);
+  std::optional<std::pair<uint16_t, uint16_t>> missing;
+  ResendRequester requester;
+  {
+    std::lock_guard<std::mutex> lock(packetMutex_);
 
-  int audioSize = length - 36;
+    // Gap detection. Resent packets are older than expectedSeq_ (diff < 0)
+    // and never trigger a new request.
+    if (!expectedSeq_) {
+      expectedSeq_ = uint16_t(sequence + 1);
+    } else {
+      int16_t diff = int16_t(sequence - *expectedSeq_);
+      if (diff > 0 && diff <= kMaxResendGap)
+        missing = {*expectedSeq_, uint16_t(diff)};
+      // Move on for normal and newer packets, and for big backwards jumps
+      // (new sequence after a flush). Small negative diff = a resend.
+      if (diff >= 0 || diff < -kMaxResendGap)
+        expectedSeq_ = uint16_t(sequence + 1);
+    }
+    requester = requestResend_;
 
-  cipher_->decrypt(result, (const uint8_t *)data + 12, audioSize,
-                   (const uint8_t *)data + 4, 8, nonce,
-                   (const uint8_t *)data + length - 24);
+    std::memcpy(tag_.data(), p + length - 24, 16);
+    std::memcpy(nonce.data() + 4, p + length - 8, 8);
 
-  if (!result.success) {
-    std::cerr << "Did not decrypt properly" << std::endl;
-    return;
+    int audioSize = length - 36;
+    cipher_->decrypt(result, p + 12, audioSize, p + 4, 8, nonce,
+                     p + length - 24);
+    if (!result.success) {
+      std::cerr << "Did not decrypt properly" << std::endl;
+      return;
+    }
+
+    pcm = std::vector<int16_t>();
+    if (audioDecoder_->play_audio(result.plaintext.data(), result.size, pcm) <
+        0)
+      return;
+
+    audioPlayer_->push_frame(AudioFrame(sequence, timestamp, std::move(pcm)),
+                             false, cancel_);
+    result.plaintext.clear();
   }
 
-  pcm = std::vector<int16_t>();
-
-  if (audioDecoder_->play_audio(result.plaintext.data(), result.size, pcm) <
-      0) {
-    ++noDecode;
-    return;
-  }
-
-  ++pushed;
-  audioPlayer_->push_frame(AudioFrame(sequence, timestamp, std::move(pcm)),
-                           false, cancel_);
-
-  result.plaintext.clear();
+  // Outside the lock: sending must never wait on packet processing.
+  if (missing && requester)
+    requester(missing->first, missing->second);
 }
 
 int get_key(StreamSlotArray streams, size_t key) {

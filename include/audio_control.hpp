@@ -1,29 +1,41 @@
 #pragma once
 
+#include "audio_player.hpp"
 #include "audio_stream.hpp"
 #include "socket.hpp"
 
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
+#include <optional>
 
 class AudioControlHandler {
 public:
-  AudioControlHandler(Protocol protocol, std::shared_ptr<AudioPlayer>);
+  AudioControlHandler(Protocol protocol, std::shared_ptr<AudioPlayer> player);
   ~AudioControlHandler();
 
   uint64_t get_port();
 
   void start();
 
+  // Where resent packets (0xD6) are delivered.
+  void set_data_handler(std::weak_ptr<AudioDataHandler> h) { dataHandler_ = h; }
+  // Ask the sender to resend `count` packets starting at sequence `first`.
+  void request_resend(uint16_t first, uint16_t count);
+
 private:
-  std::shared_ptr<AudioPlayer> audioPlayer_;
-  bool loggedAnchor_ = false;
   Protocol protocol_;
   int fd_;
   std::unique_ptr<UDPServer> udpListener_;
   std::unique_ptr<TCPServer> tcpListener_;
   std::atomic<bool> running_{false};
+  std::shared_ptr<AudioPlayer> audioPlayer_; // null for remote-control streams
+  bool loggedAnchor_ = false;
+
+  std::weak_ptr<AudioDataHandler> dataHandler_;
+  std::mutex senderMutex_;
+  std::optional<sockaddr_storage> senderAddr_; // from 0xD7 packets
 
   void handle_udp_controls(const char *data, size_t length,
                            sockaddr_storage sender);
@@ -31,7 +43,8 @@ private:
 };
 
 std::shared_ptr<AudioControlHandler>
-create_audio_control_handler(Protocol protocol, std::shared_ptr<AudioPlayer>);
+create_audio_control_handler(Protocol protocol,
+                             std::shared_ptr<AudioPlayer> player);
 
 struct ControlSlot {
   uint64_t streamID = -1;

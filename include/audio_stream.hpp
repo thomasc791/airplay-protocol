@@ -9,7 +9,10 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <mutex>
+#include <optional>
 
 #define MAX_STREAMS 10
 
@@ -42,6 +45,14 @@ public:
 
   void start();
 
+  // Decrypt, decode and queue one RTP audio packet. Called for packets on the
+  // data port and for resent packets (0xD6) from the control port.
+  void process_rtp_packet(const uint8_t *p, size_t length);
+
+  // Realtime streams: called with (first missing seq, count) when a gap shows up.
+  using ResendRequester = std::function<void(uint16_t, uint16_t)>;
+  void set_resend_requester(ResendRequester f);
+
 private:
   Protocol protocol_;
   std::unique_ptr<TCPServer> tcpListener_;
@@ -65,6 +76,12 @@ private:
 
   uint64_t format_;
   u8Vec_t shk_;
+
+  // Two threads call process_rtp_packet (data port + control port), and it
+  // uses the shared cipher, decoder and buffers below.
+  std::mutex packetMutex_;
+  std::optional<uint16_t> expectedSeq_; // next sequence number we expect
+  ResendRequester requestResend_;
 
   void handle_tcp_data(int id);
   void handle_udp_data(const char *data, size_t length,

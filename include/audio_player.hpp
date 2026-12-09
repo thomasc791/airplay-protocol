@@ -1,18 +1,17 @@
 #pragma once
 
-#include "ptp_timing.hpp"
-
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <thread>
 #include <vector>
 
 #include <alsa/asoundlib.h>
+#include <optional>
+#include "ptp_timing.hpp"
 
 struct AudioFrame {
   uint16_t sequence;
@@ -63,17 +62,21 @@ private:
   uint32_t latencyMax_ = 1000;
   uint64_t audioFormat_ = 0;
   uint16_t liveSequence_ = 0;
-  struct Anchor {
-    uint32_t rtpTime;
-    int64_t masterNs;
-  };
+
+  struct Anchor { uint32_t rtpTime; int64_t masterNs; };
   std::shared_ptr<PTPContext> clock_;
   std::optional<Anchor> anchor_;
   uint32_t sampleRate_ = 44100;
-
   std::optional<int64_t> due_local_ns(uint32_t rtpTimestamp);
   int64_t heard_at_local_ns();
   bool start_gate();
+
+  enum class GapAction { Wait, Conceal, Resync };
+  GapAction handle_gap();
+  // A gap of more packets than this is a jump, not loss: realign instead.
+  static constexpr int16_t kMaxConcealGap = 64;
+  // Stop waiting for a missing packet this long before it must be heard.
+  static constexpr int64_t kGapDeadlineNs = 20'000'000; // 20 ms
 
   std::thread playbackThread_;
 

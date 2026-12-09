@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <alsa/asoundlib.h>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <iostream>
 #include <vector>
 
@@ -81,12 +83,6 @@ void AudioPlayer::push_frame(AudioFrame frame, bool block,
     }
 
     auto seq = frame.sequence;
-    if (seq % 100 == 0) {
-      auto due = due_local_ns(frame.timestamp);
-      if (due)
-        std::cerr << "due in " << (*due - ptp_local_now_ns()) / 1'000'000
-                  << " ms" << std::endl;
-    }
     jitterBuffer_.emplace(seq, std::move(frame));
   }
 
@@ -103,29 +99,44 @@ void AudioPlayer::playback_loop() {
     uint32_t gen;
     {
       std::unique_lock<std::mutex> lock(jitterMutex_);
+
       dataCV_.wait_for(lock, std::chrono::milliseconds(20), [this] {
         return (!jitterBuffer_.empty() && !paused_) || !running_;
       });
-      if (!running_)
+
+      if (!running_) {
         break;
-      if (paused_ || jitterBuffer_.empty())
+      }
+      if (paused_ || jitterBuffer_.empty()) {
         continue;
+      }
 
       if (!synced_) {
         if (!start_gate()) {
+          // Nothing playable yet. Sleep briefly instead of spinning.
           dataCV_.wait_for(lock, std::chrono::milliseconds(5),
                            [this] { return !running_.load(); });
           continue;
         }
       } else {
         auto it = jitterBuffer_.find(liveSequence_);
-        if (it == jitterBuffer_.end()) {
-          synced_ = false;
-          continue;
+        if (it != jitterBuffer_.end()) {
+          hardwareChunk_ = std::move(it->second.pcm);
+          jitterBuffer_.erase(it);
+          liveSequence_ += 1;
+        } else {
+          switch (handle_gap()) {
+          case GapAction::Wait: // the resend may still arrive in time
+            dataCV_.wait_for(lock, std::chrono::milliseconds(2),
+                             [this] { return !running_.load(); });
+            continue;
+          case GapAction::Resync:
+            synced_ = false;
+            continue;
+          case GapAction::Conceal: // hardwareChunk_ now holds silence
+            break;
+          }
         }
-        hardwareChunk_ = std::move(it->second.pcm);
-        jitterBuffer_.erase(it);
-        liveSequence_ += 1;
       }
       gen = flushGen_.load();
     }
@@ -140,7 +151,6 @@ void AudioPlayer::playback_loop() {
     }
     play();
   }
-
   if (pcm_handle_) {
     snd_pcm_drop(pcm_handle_);
     snd_pcm_close(pcm_handle_);
@@ -165,6 +175,9 @@ void AudioPlayer::resume() {
 void AudioPlayer::set_anchor(uint32_t rtpTime, int64_t masterNs) {
   {
     std::lock_guard<std::mutex> lock(jitterMutex_);
+    // Does the new anchor describe the same timeline as the old one? Then
+    // just update it. Realtime streams resend the anchor every second, and
+    // re-gating each time would glitch every second.
     bool consistent = false;
     if (anchor_) {
       int64_t frames = int32_t(rtpTime - anchor_->rtpTime);
@@ -174,7 +187,7 @@ void AudioPlayer::set_anchor(uint32_t rtpTime, int64_t masterNs) {
     }
     anchor_ = Anchor{rtpTime, masterNs};
     if (!consistent)
-      synced_ = false;
+      synced_ = false; // new timeline (start, resume, seek): realign
   }
   dataCV_.notify_all();
 }
@@ -196,18 +209,9 @@ int64_t AudioPlayer::heard_at_local_ns() {
   return ptp_local_now_ns() + int64_t(queued) * 1'000'000'000LL / sampleRate_;
 }
 
+// Called with jitterMutex_ held. Returns true once hardwareChunk_ holds the
+// first frame to play, positioned so it is heard at its due time.
 bool AudioPlayer::start_gate() {
-  static int droppedLate = 0;
-  static int64_t lastReport = 0, lastLead = 0;
-  static const char *lastReason = "";
-  if (int64_t now = ptp_local_now_ns(); now - lastReport > 1'000'000'000LL) {
-    log_event(tag, std::string("gate: ") + lastReason + ", buffer " +
-                       std::to_string(jitterBuffer_.size()) +
-                       ", dropped late " + std::to_string(droppedLate) +
-                       ", last lead " + std::to_string(lastLead / 1'000'000) +
-                       " ms");
-    lastReport = now;
-  }
   if (!anchor_)
     return false;
 
@@ -220,7 +224,7 @@ bool AudioPlayer::start_gate() {
 
     auto due = due_local_ns(it->second.timestamp);
     if (!due)
-      return false;
+      return false; // PTP not locked yet
 
     int64_t lead = *due - heard_at_local_ns();
     int64_t leadFrames = lead * sampleRate_ / 1'000'000'000LL;
@@ -231,24 +235,64 @@ bool AudioPlayer::start_gate() {
       continue;
     }
     if (lead > 200'000'000LL)
-      return false;
+      return false; // more than 200 ms early: look again later
 
     hardwareChunk_ = std::move(it->second.pcm);
     liveSequence_ = it->first + 1;
     jitterBuffer_.erase(it);
 
-    if (leadFrames < 0) {
+    if (leadFrames < 0)
       hardwareChunk_.erase(hardwareChunk_.begin(),
                            hardwareChunk_.begin() + (-leadFrames) * 2);
-    } else {
+    else
       hardwareChunk_.insert(hardwareChunk_.begin(), leadFrames * 2, 0);
-    }
 
     log_event(tag, "Synced, start lead " + std::to_string(lead / 1000) + " us");
     synced_ = true;
     return true;
   }
   return false;
+}
+
+// liveSequence_ is missing from the buffer. Called with jitterMutex_ held.
+// Wait if it can still arrive (realtime resend), play silence in its place if
+// it's too late, and realign through the gate if this isn't a small gap.
+AudioPlayer::GapAction AudioPlayer::handle_gap() {
+  // Find the next packet after the gap, and drop anything older than
+  // liveSequence_ (a resend that arrived after we already gave up on it).
+  auto next = jitterBuffer_.end();
+  int16_t gap = 0;
+  for (auto it = jitterBuffer_.begin(); it != jitterBuffer_.end();) {
+    int16_t d = int16_t(it->first - liveSequence_);
+    if (d < 0) {
+      it = jitterBuffer_.erase(it);
+      continue;
+    }
+    if (next == jitterBuffer_.end() || d < gap) {
+      next = it;
+      gap = d;
+    }
+    ++it;
+  }
+
+  if (next == jitterBuffer_.end() || gap > kMaxConcealGap)
+    return GapAction::Resync; // underrun or a jump (seek/flush)
+
+  // When the missing packet should be heard: the next packet's due time,
+  // moved back by `gap` packets of the same length.
+  int64_t frames = next->second.pcm.size() / 2;
+  auto due = due_local_ns(uint32_t(next->second.timestamp - gap * frames));
+  if (!due)
+    return GapAction::Resync;
+
+  if (*due - heard_at_local_ns() > kGapDeadlineNs)
+    return GapAction::Wait;
+
+  log_event(tag, "Packet " + std::to_string(liveSequence_) +
+                     " missing, playing silence");
+  hardwareChunk_.assign(frames * 2, 0);
+  liveSequence_ += 1;
+  return GapAction::Conceal;
 }
 
 void AudioPlayer::flush(uint16_t untilSeq) {
@@ -270,6 +314,8 @@ void AudioPlayer::reset() {
     std::lock_guard<std::mutex> lock(jitterMutex_);
     dropUntilSeq_ = -1;
     synced_ = false;
+    paused_ = false;
+    anchor_.reset();
     drain_jitterbuffer();
   }
   spaceCV_.notify_all();
@@ -304,7 +350,7 @@ void AudioPlayer::wake_waiters() {
 
 void AudioPlayer::play() {
   snd_pcm_sframes_t left = hardwareChunk_.size() / 2;
-  size_t offset = 0;
+  int16_t offset = 0;
 
   while (left > 0 && running_) {
     snd_pcm_sframes_t n =
