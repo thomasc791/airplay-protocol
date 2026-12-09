@@ -683,9 +683,18 @@ u8Vec_t SessionHandler::rtsp_setup_event_timing(pwVal::Dict dictionary) {
   ptpEventHandler_->set_peers(peer);
   ptpGeneralHandler_->set_peers(peer);
 
-  std::vector<uint8_t> bplistPayload = plistEncoder_->serialize(
-      V::dict({{"timingPort", pwVal::uint(timingHandler_->get_port())},
-               {"eventPort", pwVal::uint(eventHandler_->get_port())}}));
+  // Tell the sender which addresses our PTP clock lives on, so it includes us
+  // in the timing group (shairport-sync does the same).
+  V::Array ourAddrs;
+  for (const auto &a : ptp_local_addresses())
+    ourAddrs.push_back(V::string(a));
+  std::string ourId = ourAddrs.empty() ? macAddress_ : ourAddrs.front().stringVal;
+
+  std::vector<uint8_t> bplistPayload = plistEncoder_->serialize(V::dict(
+      {{"timingPort", pwVal::uint(timingHandler_->get_port())},
+       {"eventPort", pwVal::uint(eventHandler_->get_port())},
+       {"timingPeerInfo", V::dict({{"Addresses", V::array(ourAddrs)},
+                                   {"ID", V::string(ourId)}})}}));
 
   return bplistPayload;
 }
@@ -895,6 +904,30 @@ int SessionHandler::rtsp_set_rate_anchortime() {
 
   for (auto e : dictionary) {
     std::cout << e.first << std::endl;
+  }
+
+  // Anchor: master-clock time networkTime corresponds to RTP frame rtpTime.
+  if (dictionary.contains("networkTimeSecs")) {
+    auto ctx = ptpEventHandler_->context();
+    int64_t masterNs =
+        ptp_network_time_to_ns(dictionary["networkTimeSecs"].uintVal,
+                               dictionary["networkTimeFrac"].uintVal);
+    uint64_t timeline = dictionary["networkTimeTimelineID"].uintVal;
+    uint64_t rtpTime = dictionary["rtpTime"].uintVal;
+
+    if (timeline != ctx->timeline_id())
+      log_event("ANCHOR", "Timeline mismatch: anchor " + std::to_string(timeline) +
+                              ", PTP " + std::to_string(ctx->timeline_id()));
+
+    if (auto localNs = ctx->master_to_local_ns(masterNs)) {
+      int64_t inMs = (*localNs - ptp_local_now_ns()) / 1'000'000;
+      log_event("ANCHOR", "rtpTime " + std::to_string(rtpTime) +
+                              " plays in " + std::to_string(inMs) + " ms");
+      // TODO(audio): hand (rtpTime, *localNs) to the audio player; frame N
+      // plays at *localNs + (N - rtpTime) * 1e9 / sampleRate (ptp_local_now_ns clock).
+    } else {
+      log_event("ANCHOR", "PTP not locked yet, cannot place anchor");
+    }
   }
 
   switch (rate) {

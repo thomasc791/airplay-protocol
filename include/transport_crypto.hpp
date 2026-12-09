@@ -1,6 +1,7 @@
 #pragma once
 
 #include "crypto.hpp"
+#include <array>
 #include <memory>
 
 struct DecryptionResult {
