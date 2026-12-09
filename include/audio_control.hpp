@@ -9,7 +9,7 @@
 
 class AudioControlHandler {
 public:
-  AudioControlHandler(Protocol protocol);
+  AudioControlHandler(Protocol protocol, std::shared_ptr<AudioPlayer>);
   ~AudioControlHandler();
 
   uint64_t get_port();
@@ -17,6 +17,8 @@ public:
   void start();
 
 private:
+  std::shared_ptr<AudioPlayer> audioPlayer_;
+  bool loggedAnchor_ = false;
   Protocol protocol_;
   int fd_;
   std::unique_ptr<UDPServer> udpListener_;
@@ -29,7 +31,7 @@ private:
 };
 
 std::shared_ptr<AudioControlHandler>
-create_audio_control_handler(Protocol protocol);
+create_audio_control_handler(Protocol protocol, std::shared_ptr<AudioPlayer>);
 
 struct ControlSlot {
   uint64_t streamID = -1;
@@ -43,8 +45,10 @@ struct ControlSlot {
 
     return this->stream ? -1 : 1;
   }
-  std::shared_ptr<AudioControlHandler> &create(Protocol protocol, uint64_t id) {
-    this->stream = create_audio_control_handler(protocol);
+  std::shared_ptr<AudioControlHandler> &
+  create(Protocol protocol, uint64_t id,
+         std::shared_ptr<AudioPlayer> player = nullptr) {
+    this->stream = create_audio_control_handler(protocol, std::move(player));
     this->stream->start();
     this->active = true;
     this->streamID = id;

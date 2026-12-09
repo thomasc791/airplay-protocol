@@ -191,20 +191,32 @@ uint32_t AudioDataHandler::extract_size_from_header(const u8Vec_t &header) {
 
 void AudioDataHandler::handle_udp_data(const char *data, size_t length,
                                        sockaddr_storage) {
+  static int rx = 0, badLen = 0, noCrypt = 0, noDecode = 0, pushed = 0;
+  static int64_t lastReport = 0;
+  if (int64_t now = ptp_local_now_ns(); now - lastReport > 2'000'000'000LL) {
+    log_event("UDPData", "rx " + std::to_string(rx) + ", bad length " +
+                             std::to_string(badLen) + ", no context/decrypt " +
+                             std::to_string(noCrypt) + ", decode failed " +
+                             std::to_string(noDecode) + ", pushed " +
+                             std::to_string(pushed));
+    lastReport = now;
+  }
+  ++rx;
+
   if (correctContext_ < 0) {
+    ++noCrypt;
     return;
   }
 
   if (length < 38 || length > BUFFER_SIZE) {
+    ++badLen;
     return;
   }
 
-  uint16_t sequence =
-      (static_cast<uint16_t>(data[2]) << 8 | static_cast<uint16_t>(data[3]));
-  uint32_t timestamp =
-      (static_cast<uint32_t>(data[4]) << 24 |
-       static_cast<uint32_t>(data[5]) << 16 |
-       static_cast<uint32_t>(data[6]) << 8 | static_cast<uint32_t>(data[7]));
+  auto *p = reinterpret_cast<const uint8_t *>(data);
+  uint16_t sequence = uint16_t(p[2] << 8 | p[3]);
+  uint32_t timestamp = uint32_t(p[4]) << 24 | uint32_t(p[5]) << 16 |
+                       uint32_t(p[6]) << 8 | uint32_t(p[7]);
 
   std::memcpy(tag_.data(), data + length - 24, 16);
   std::memcpy(nonce.data() + 4, data + length - 8, 8);
@@ -224,9 +236,11 @@ void AudioDataHandler::handle_udp_data(const char *data, size_t length,
 
   if (audioDecoder_->play_audio(result.plaintext.data(), result.size, pcm) <
       0) {
+    ++noDecode;
     return;
   }
 
+  ++pushed;
   audioPlayer_->push_frame(AudioFrame(sequence, timestamp, std::move(pcm)),
                            false, cancel_);
 

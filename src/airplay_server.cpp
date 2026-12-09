@@ -23,9 +23,11 @@ AirPlayServer::AirPlayServer(const std::string &device_name, uint16_t port)
 
   deviceID_ = get_system_mac_address();
   pairingManager_ = create_pairing_manager();
-  audioPlayer_ = create_audio_player();
 
   auto ptpContext = std::make_shared<PTPContext>();
+
+  audioPlayer_ = create_audio_player();
+  audioPlayer_->set_clock(ptpContext);
   ptpEventHandler_ = create_ptp_event_handler(ptpContext);
   ptpGeneralHandler_ = create_ptp_general_handler(ptpContext);
 

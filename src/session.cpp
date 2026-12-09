@@ -688,13 +688,14 @@ u8Vec_t SessionHandler::rtsp_setup_event_timing(pwVal::Dict dictionary) {
   V::Array ourAddrs;
   for (const auto &a : ptp_local_addresses())
     ourAddrs.push_back(V::string(a));
-  std::string ourId = ourAddrs.empty() ? macAddress_ : ourAddrs.front().stringVal;
+  std::string ourId =
+      ourAddrs.empty() ? macAddress_ : ourAddrs.front().stringVal;
 
-  std::vector<uint8_t> bplistPayload = plistEncoder_->serialize(V::dict(
-      {{"timingPort", pwVal::uint(timingHandler_->get_port())},
-       {"eventPort", pwVal::uint(eventHandler_->get_port())},
-       {"timingPeerInfo", V::dict({{"Addresses", V::array(ourAddrs)},
-                                   {"ID", V::string(ourId)}})}}));
+  std::vector<uint8_t> bplistPayload = plistEncoder_->serialize(
+      V::dict({{"timingPort", pwVal::uint(timingHandler_->get_port())},
+               {"eventPort", pwVal::uint(eventHandler_->get_port())},
+               {"timingPeerInfo", V::dict({{"Addresses", V::array(ourAddrs)},
+                                           {"ID", V::string(ourId)}})}}));
 
   return bplistPayload;
 }
@@ -779,7 +780,7 @@ u8Vec_t SessionHandler::rtsp_setup_streams(pwVal::Dict incomingStreamDict,
   auto &audioData = audioDataStreams_[indexData].create(
       audioPlayer_, id, setup.audioFormat, shk, dataProto);
   auto &audioControl =
-      audioControlStreams_[indexControl].create(controlProto, id);
+      audioControlStreams_[indexControl].create(controlProto, id, audioPlayer_);
 
   pwVal::Dict streamDict(
       {{"type", pwVal::uint(setup.type)},
@@ -916,15 +917,16 @@ int SessionHandler::rtsp_set_rate_anchortime() {
     uint64_t rtpTime = dictionary["rtpTime"].uintVal;
 
     if (timeline != ctx->timeline_id())
-      log_event("ANCHOR", "Timeline mismatch: anchor " + std::to_string(timeline) +
-                              ", PTP " + std::to_string(ctx->timeline_id()));
+      log_event("ANCHOR", "Timeline mismatch: anchor " +
+                              std::to_string(timeline) + ", PTP " +
+                              std::to_string(ctx->timeline_id()));
 
     if (auto localNs = ctx->master_to_local_ns(masterNs)) {
       int64_t inMs = (*localNs - ptp_local_now_ns()) / 1'000'000;
-      log_event("ANCHOR", "rtpTime " + std::to_string(rtpTime) +
-                              " plays in " + std::to_string(inMs) + " ms");
-      // TODO(audio): hand (rtpTime, *localNs) to the audio player; frame N
-      // plays at *localNs + (N - rtpTime) * 1e9 / sampleRate (ptp_local_now_ns clock).
+      log_event("ANCHOR", "rtpTime " + std::to_string(rtpTime) + " plays in " +
+                              std::to_string(inMs) + " ms");
+      if (rate == 1)
+        audioPlayer_->set_anchor(uint32_t(rtpTime), masterNs);
     } else {
       log_event("ANCHOR", "PTP not locked yet, cannot place anchor");
     }

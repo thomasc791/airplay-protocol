@@ -1,11 +1,14 @@
 #pragma once
 
+#include "ptp_timing.hpp"
+
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -34,6 +37,8 @@ public:
   void set_flush(uint16_t untilSeq) { dropUntilSeq_ = untilSeq; }
   bool should_drop(uint16_t seq);
   void push_frame(AudioFrame frame, bool block, std::atomic<bool> &cancel);
+  void set_clock(std::shared_ptr<PTPContext> ctx) { clock_ = std::move(ctx); }
+  void set_anchor(uint32_t rtpTime, int64_t masterNs);
 
 private:
   std::map<uint16_t, AudioFrame> jitterBuffer_;
@@ -58,6 +63,17 @@ private:
   uint32_t latencyMax_ = 1000;
   uint64_t audioFormat_ = 0;
   uint16_t liveSequence_ = 0;
+  struct Anchor {
+    uint32_t rtpTime;
+    int64_t masterNs;
+  };
+  std::shared_ptr<PTPContext> clock_;
+  std::optional<Anchor> anchor_;
+  uint32_t sampleRate_ = 44100;
+
+  std::optional<int64_t> due_local_ns(uint32_t rtpTimestamp);
+  int64_t heard_at_local_ns();
+  bool start_gate();
 
   std::thread playbackThread_;
 

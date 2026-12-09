@@ -2,6 +2,7 @@
 #include "audio_decoder.hpp"
 #include "utils.hpp"
 
+#include <algorithm>
 #include <alsa/asoundlib.h>
 #include <atomic>
 #include <cstdint>
@@ -80,6 +81,12 @@ void AudioPlayer::push_frame(AudioFrame frame, bool block,
     }
 
     auto seq = frame.sequence;
+    if (seq % 100 == 0) {
+      auto due = due_local_ns(frame.timestamp);
+      if (due)
+        std::cerr << "due in " << (*due - ptp_local_now_ns()) / 1'000'000
+                  << " ms" << std::endl;
+    }
     jitterBuffer_.emplace(seq, std::move(frame));
   }
 
@@ -96,24 +103,30 @@ void AudioPlayer::playback_loop() {
     uint32_t gen;
     {
       std::unique_lock<std::mutex> lock(jitterMutex_);
-
-      dataCV_.wait(lock, [this] {
-        return (!jitterBuffer_.empty() && (!paused_ || !synced_)) || !running_;
+      dataCV_.wait_for(lock, std::chrono::milliseconds(20), [this] {
+        return (!jitterBuffer_.empty() && !paused_) || !running_;
       });
-
-      if (!running_) {
+      if (!running_)
         break;
-      }
-
-      auto it = jitterBuffer_.find(liveSequence_);
-      if (it == jitterBuffer_.end() && (paused_ || !synced_)) {
+      if (paused_ || jitterBuffer_.empty())
         continue;
+
+      if (!synced_) {
+        if (!start_gate()) {
+          dataCV_.wait_for(lock, std::chrono::milliseconds(5),
+                           [this] { return !running_.load(); });
+          continue;
+        }
+      } else {
+        auto it = jitterBuffer_.find(liveSequence_);
+        if (it == jitterBuffer_.end()) {
+          synced_ = false;
+          continue;
+        }
+        hardwareChunk_ = std::move(it->second.pcm);
+        jitterBuffer_.erase(it);
+        liveSequence_ += 1;
       }
-
-      hardwareChunk_ = std::move(it->second.pcm);
-      jitterBuffer_.erase(it);
-
-      liveSequence_ += 1;
       gen = flushGen_.load();
     }
 
@@ -127,6 +140,7 @@ void AudioPlayer::playback_loop() {
     }
     play();
   }
+
   if (pcm_handle_) {
     snd_pcm_drop(pcm_handle_);
     snd_pcm_close(pcm_handle_);
@@ -146,6 +160,95 @@ void AudioPlayer::resume() {
   paused_ = false;
 
   dataCV_.notify_all();
+}
+
+void AudioPlayer::set_anchor(uint32_t rtpTime, int64_t masterNs) {
+  {
+    std::lock_guard<std::mutex> lock(jitterMutex_);
+    bool consistent = false;
+    if (anchor_) {
+      int64_t frames = int32_t(rtpTime - anchor_->rtpTime);
+      int64_t predicted =
+          anchor_->masterNs + frames * 1'000'000'000LL / sampleRate_;
+      consistent = std::abs(masterNs - predicted) < 1'000'000; // 1 ms
+    }
+    anchor_ = Anchor{rtpTime, masterNs};
+    if (!consistent)
+      synced_ = false;
+  }
+  dataCV_.notify_all();
+}
+
+std::optional<int64_t> AudioPlayer::due_local_ns(uint32_t ts) {
+  if (!anchor_ || !clock_)
+    return std::nullopt;
+  auto anchorLocal = clock_->master_to_local_ns(anchor_->masterNs);
+  if (!anchorLocal)
+    return std::nullopt;
+  int64_t frames = int32_t(ts - anchor_->rtpTime);
+  return *anchorLocal + frames * 1'000'000'000LL / sampleRate_;
+}
+
+int64_t AudioPlayer::heard_at_local_ns() {
+  snd_pcm_sframes_t queued = 0;
+  if (snd_pcm_delay(pcm_handle_, &queued) < 0 || queued < 0)
+    queued = 0;
+  return ptp_local_now_ns() + int64_t(queued) * 1'000'000'000LL / sampleRate_;
+}
+
+bool AudioPlayer::start_gate() {
+  static int droppedLate = 0;
+  static int64_t lastReport = 0, lastLead = 0;
+  static const char *lastReason = "";
+  if (int64_t now = ptp_local_now_ns(); now - lastReport > 1'000'000'000LL) {
+    log_event(tag, std::string("gate: ") + lastReason + ", buffer " +
+                       std::to_string(jitterBuffer_.size()) +
+                       ", dropped late " + std::to_string(droppedLate) +
+                       ", last lead " + std::to_string(lastLead / 1'000'000) +
+                       " ms");
+    lastReport = now;
+  }
+  if (!anchor_)
+    return false;
+
+  while (!jitterBuffer_.empty()) {
+    auto it = std::min_element(
+        jitterBuffer_.begin(), jitterBuffer_.end(), [&](auto &a, auto &b) {
+          return int32_t(a.second.timestamp - anchor_->rtpTime) <
+                 int32_t(b.second.timestamp - anchor_->rtpTime);
+        });
+
+    auto due = due_local_ns(it->second.timestamp);
+    if (!due)
+      return false;
+
+    int64_t lead = *due - heard_at_local_ns();
+    int64_t leadFrames = lead * sampleRate_ / 1'000'000'000LL;
+    int64_t frames = it->second.pcm.size() / 2;
+
+    if (leadFrames <= -frames) {
+      jitterBuffer_.erase(it);
+      continue;
+    }
+    if (lead > 200'000'000LL)
+      return false;
+
+    hardwareChunk_ = std::move(it->second.pcm);
+    liveSequence_ = it->first + 1;
+    jitterBuffer_.erase(it);
+
+    if (leadFrames < 0) {
+      hardwareChunk_.erase(hardwareChunk_.begin(),
+                           hardwareChunk_.begin() + (-leadFrames) * 2);
+    } else {
+      hardwareChunk_.insert(hardwareChunk_.begin(), leadFrames * 2, 0);
+    }
+
+    log_event(tag, "Synced, start lead " + std::to_string(lead / 1000) + " us");
+    synced_ = true;
+    return true;
+  }
+  return false;
 }
 
 void AudioPlayer::flush(uint16_t untilSeq) {
@@ -201,7 +304,7 @@ void AudioPlayer::wake_waiters() {
 
 void AudioPlayer::play() {
   snd_pcm_sframes_t left = hardwareChunk_.size() / 2;
-  int16_t offset = 0;
+  size_t offset = 0;
 
   while (left > 0 && running_) {
     snd_pcm_sframes_t n =

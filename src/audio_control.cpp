@@ -10,8 +10,23 @@
 
 constexpr std::string tag = "AudioControl";
 
-AudioControlHandler::AudioControlHandler(Protocol protocol)
-    : protocol_(protocol) {
+namespace {
+uint32_t rd32(const uint8_t *p) {
+  return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 |
+         uint32_t(p[3]);
+}
+uint64_t rd64(const uint8_t *p) {
+  return uint64_t(rd32(p)) << 32 | rd32(p + 4);
+}
+
+// shairport-sync: realtime streams need 11025 extra frames (0.25 s at
+// 44.1 kHz) to line up. Empirical, not documented: verify by ear.
+constexpr uint32_t kRealtimeFudgeFrames = 11025;
+} // namespace
+
+AudioControlHandler::AudioControlHandler(
+    Protocol protocol, std::shared_ptr<AudioPlayer> audioPlayer)
+    : audioPlayer_(audioPlayer), protocol_(protocol) {
   switch (protocol) {
   case Protocol::UDP:
     udpListener_ = std::make_unique<UDPServer>(
@@ -61,6 +76,33 @@ void AudioControlHandler::start() {
 void AudioControlHandler::handle_udp_controls(const char *data, size_t length,
                                               sockaddr_storage sender) {
   running_ = udpListener_->is_running();
+  auto *p = reinterpret_cast<const uint8_t *>(data);
+  if (!audioPlayer_ || length < 28)
+    return;
+
+  switch (p[1]) {
+  case 0xD7: { // anchor announcement, about once a second
+    uint32_t frameWithLatency = rd32(p + 4);
+    uint64_t masterNs = rd64(p + 8); // plain nanoseconds, not secs/frac
+    uint32_t frameAtTime = rd32(p + 16);
+    uint64_t clockId = rd64(p + 20);
+
+    if (!loggedAnchor_) {
+      loggedAnchor_ = true;
+      log_event(tag,
+                "First 0xD7 anchor: clock " + std::to_string(clockId) +
+                    ", stream latency " +
+                    std::to_string(int32_t(frameAtTime - frameWithLatency)) +
+                    " frames");
+    }
+    audioPlayer_->set_anchor(frameWithLatency - kRealtimeFudgeFrames,
+                             int64_t(masterNs));
+    break;
+  }
+  case 0xD6:
+  default:
+    break;
+  }
 }
 
 void AudioControlHandler::handle_tcp_controls(int id) {
@@ -107,6 +149,7 @@ int available_stream(ControlSlotArray streams) {
 }
 
 std::shared_ptr<AudioControlHandler>
-create_audio_control_handler(Protocol protocol) {
-  return std::make_shared<AudioControlHandler>(protocol);
+create_audio_control_handler(Protocol protocol,
+                             std::shared_ptr<AudioPlayer> player) {
+  return std::make_shared<AudioControlHandler>(protocol, player);
 }
