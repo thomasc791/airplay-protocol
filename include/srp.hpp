@@ -1,69 +1,19 @@
 #pragma once
 
-#include <cstdint>
-#include <memory>
-#include <openssl/bn.h>
-#include <string>
-#include <vector>
+#include "util.hpp"
 
-using BnPtr = std::unique_ptr<BIGNUM, decltype(&BN_free)>;
-inline BnPtr make_bn() { return BnPtr(BN_new(), BN_free); }
-
-using CtxPtr = std::unique_ptr<BN_CTX, decltype(&BN_CTX_free)>;
-
-class SRPHandler {
+class SrpServer {
 public:
-  SRPHandler();
-  ~SRPHandler();
+  SrpServer(std::string_view user, std::string_view pin);
+  ~SrpServer();
 
-  BnPtr H(const std::vector<BIGNUM *> &args, bool pad = false);
-  BnPtr H(const std::string &a, const std::string &b,
-          const std::string &sep = "");
-
-  std::vector<uint8_t> H_bytes(const std::vector<BIGNUM *> &args,
-                               bool pad = false);
-  std::vector<uint8_t> H_bytes(const std::vector<std::vector<uint8_t>> &parts);
-  std::vector<uint8_t> H_bytes(const std::string &s);
-
-  std::vector<uint8_t> get_salt();
-  std::vector<uint8_t> get_public_key();
-  std::vector<uint8_t> get_proof();
-  std::vector<uint8_t> get_session_key();
-
-  int set_A(std::vector<uint8_t> A);
-  int set_M1(std::vector<uint8_t> M1);
-  int client_proof();
-  bool validate_M1();
-  int create_M2();
+  const Bytes &salt() const { return salt_; }
+  const Bytes &pub() const { return B_; }
+  const Bytes &key() const { return K_; }
+  std::optional<Bytes> verify(ByteView A, ByteView M1);
 
 private:
-  CtxPtr ctx_;
-  BnPtr N_;
-  BnPtr g_;
-  BnPtr x_;
-  BnPtr k_;
-  BnPtr s_;
-  BnPtr v_;
-  BnPtr b_;
-  BnPtr B_;
-  BnPtr a_;
-  BnPtr A_;
-  BnPtr u_;
-  BnPtr S_;
-  BnPtr K_;
-  BnPtr M1_;
-  BnPtr M1Expected_;
-  BnPtr M2_;
-
-  std::vector<uint8_t> rawA_, rawM1_, rawK_;
-  std::string username_ = "Pair-Setup";
-
-  size_t padLen;
-
-  std::vector<uint8_t> bn_to_bytes(BIGNUM *bn);
-  std::vector<uint8_t> pad_to(std::vector<uint8_t> b, size_t width);
-
-  std::vector<uint8_t> sha512(const std::vector<uint8_t> &data);
+  std::string user_;
+  Bytes salt_, B_, K_;
+  struct bignum_st *v_, *b_;
 };
-
-std::unique_ptr<SRPHandler> create_srp_handler();

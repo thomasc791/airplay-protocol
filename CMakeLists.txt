@@ -1,53 +1,47 @@
 cmake_minimum_required(VERSION 3.16)
-project(AirPlayReceiver CXX C)
+project(AirPlayReceiver CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_BUILD_TYPE Debug)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE MinSizeRel)
+endif()
 
-add_compile_options(-Wall -Wextra -Wshadow -O2)
+option(AIRPLAY_WIFI_SETUP "Wi-Fi onboarding through a setup access point (NetworkManager)" ON)
 
-# Dependencies
+add_compile_options(-Wall -Wextra -Wshadow -fno-rtti -ffunction-sections -fdata-sections)
+
+include(CheckIPOSupported)
+check_ipo_supported(RESULT LTO_SUPPORTED)
+if(LTO_SUPPORTED)
+  set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_MINSIZEREL ON)
+  set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+endif()
+
 find_package(PkgConfig REQUIRED)
 find_package(Threads REQUIRED)
 find_package(OpenSSL REQUIRED)
-find_package(ALSA REQUIRED)
+pkg_check_modules(DEPS REQUIRED IMPORTED_TARGET avahi-client libavcodec libavutil alsa)
 
-pkg_check_modules(AVAHI REQUIRED avahi-client)
-pkg_check_modules(FFMPEG REQUIRED libavcodec libavutil libswresample)
-pkg_check_modules(NetworkManager REQUIRED IMPORTED_TARGET libnm glib-2.0 gobject-2.0)
+add_subdirectory(lib/bytes)
+add_subdirectory(lib/plist)
+add_subdirectory(lib/tlv8)
 
-include_directories(
-    ${CMAKE_CURRENT_SOURCE_DIR}/include
-    ${OPENSSL_INCLUDE_DIR}
-    ${AVAHI_INCLUDE_DIRS}
-    ${FFMPEG_INCLUDE_DIRS}
-    ${ALSA_INCLUDE_DIRS}
-    ${LIBNM_INCLUDE_DIRS}
-)
-
-add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/lib/playfair)
-add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/lib/plist)
-add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/lib/tlv8)
-
-file(GLOB_RECURSE SOURCES 
-    "src/*.cpp"
-    "src/*.c"
-)
+set(SOURCES
+  src/audio.cpp src/crypto.cpp src/fairplay.cpp src/main.cpp src/pairing.cpp src/ptp.cpp src/server.cpp
+  src/session.cpp src/srp.cpp src/stream.cpp src/util.cpp src/hal/mdns.cpp src/hal/net.cpp)
+if(AIRPLAY_WIFI_SETUP)
+  pkg_check_modules(NM REQUIRED IMPORTED_TARGET libnm)
+  list(APPEND SOURCES src/network/wifi.cpp)
+endif()
 
 add_executable(${PROJECT_NAME} ${SOURCES})
+target_include_directories(${PROJECT_NAME} PRIVATE include)
+target_link_options(${PROJECT_NAME} PRIVATE -Wl,--gc-sections -Wl,--as-needed $<$<CONFIG:MinSizeRel,Release>:-s>)
+target_link_libraries(${PROJECT_NAME} PRIVATE plist tlv8 Threads::Threads OpenSSL::Crypto PkgConfig::DEPS)
+if(AIRPLAY_WIFI_SETUP)
+  target_compile_definitions(${PROJECT_NAME} PRIVATE AIRPLAY_WIFI_SETUP)
+  target_link_libraries(${PROJECT_NAME} PRIVATE PkgConfig::NM)
+endif()
 
-target_link_libraries(${PROJECT_NAME} PRIVATE
-    Threads::Threads
-    OpenSSL::Crypto
-    OpenSSL::SSL
-    ${AVAHI_LIBRARIES}
-    ${FFMPEG_LIBRARIES}
-    ${ALSA_LIBRARIES}
-    PkgConfig::NetworkManager
-    playfair
-    plist
-    tlv8
-)
-
-message(STATUS "Configured ${PROJECT_NAME} for Linux / Raspberry Pi target")
+install(TARGETS ${PROJECT_NAME})

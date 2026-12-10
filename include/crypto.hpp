@@ -1,85 +1,69 @@
 #pragma once
 
-#include <cstdint>
+#include "util.hpp"
+
+#include <array>
 #include <memory>
-#include <openssl/evp.h>
-#include <string>
-#include <vector>
+#include <mutex>
 
-using u8Vec_t = std::vector<uint8_t>;
+using Nonce = std::array<uint8_t, 12>;
 
-using EvpCtxPtr = std::unique_ptr<EVP_PKEY_CTX, decltype(&EVP_PKEY_CTX_free)>;
-using CipherCtxPtr =
-    std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)>;
+Nonce nonce(std::string_view label);
+Nonce nonce(uint64_t counter);
+Bytes random_bytes(size_t n);
+Bytes sha512(std::initializer_list<ByteView> parts);
+Bytes hkdf(ByteView key, std::string_view salt, std::string_view info);
+bool ed25519_verify(ByteView pub, ByteView msg, ByteView sig);
 
-inline EvpCtxPtr make_ctx(int e) {
-  return EvpCtxPtr(EVP_PKEY_CTX_new_id(e, nullptr), EVP_PKEY_CTX_free);
-}
-inline EvpCtxPtr make_ctx(EVP_PKEY *pkey) {
-  return EvpCtxPtr(EVP_PKEY_CTX_new(pkey, nullptr), EVP_PKEY_CTX_free);
-}
-inline CipherCtxPtr make_cipher_ctx() {
-  return CipherCtxPtr(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
-}
-
-using EvpPkPtr = std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>;
-
-class CryptoHandler {
+class ChaCha {
 public:
-  CryptoHandler();
-  ~CryptoHandler();
+  explicit ChaCha(ByteView key);
+  ~ChaCha();
+  ChaCha(const ChaCha &) = delete;
+  ChaCha &operator=(const ChaCha &) = delete;
 
-  int set_accessory_x(u8Vec_t a);
-  int set_signature(u8Vec_t a, u8Vec_t b, u8Vec_t c);
-
-  void set_client_ephemeral_pub(u8Vec_t epk);
-
-  void set_encrypt_key(u8Vec_t ek);
-  int generate_ephemeral_key();
-
-  u8Vec_t chacha_decrypt(u8Vec_t cipher, u8Vec_t nonce, u8Vec_t tag);
-  u8Vec_t chacha_encrypt(u8Vec_t payload);
-
-  int set_nonce(std::string label);
-  void set_session_key(u8Vec_t k);
-
-  std::string get_public_hex_string() const;
-  u8Vec_t get_accessory_x() const;
-  u8Vec_t get_signature() const;
-  u8Vec_t get_identifier() const;
-  u8Vec_t get_public_key() const;
-  u8Vec_t get_ephemeral_key() const;
-  u8Vec_t get_client_ephemeral_key() const;
-  u8Vec_t get_encrypt_key() const;
-  u8Vec_t get_shared_key() const;
-  u8Vec_t get_nonce() const { return nonce_; };
-
-  int calculate_shared_key();
-
-  int signature_verification(u8Vec_t identifier, u8Vec_t ltpk,
-                             u8Vec_t signature);
-
-  u8Vec_t priv_, pub_;
-  u8Vec_t firstPriv_, firstPub_;
+  bool open(const Nonce &n, ByteView aad, ByteView cipher, const uint8_t *tag, uint8_t *out);
+  void seal(const Nonce &n, ByteView aad, ByteView plain, uint8_t *out);
+  std::optional<Bytes> open(const Nonce &n, ByteView sealed);
+  Bytes seal(const Nonce &n, ByteView plain);
 
 private:
-  u8Vec_t identifier_, signature_, accessoryX_;
-  u8Vec_t ephemeralPub_, clientEphemeralPub_;
-  u8Vec_t sharedKey_, encryptKey_, nonce_, cipherText_, authTag_;
-
-  EvpPkPtr pkey_, ephemeralPKey_, peerPkey_;
-  EvpCtxPtr ctx_;
-  std::string priv_key_hex_, pub_key_hex_;
-
-  int generate_identity_keypair();
-  int get_raw_keypair(EVP_PKEY *pkey);
-
-  int store_retrieve_pkey();
-  CipherCtxPtr cipherCtx_;
-  size_t cipherLen_;
+  std::array<uint8_t, 32> key_{};
+  struct evp_cipher_ctx_st *ctx_;
 };
 
-std::tuple<u8Vec_t, u8Vec_t> get_cipher_tag(const u8Vec_t encryptedData);
-u8Vec_t hkdf_sha512(const std::string &salt, const std::string &info,
-                    u8Vec_t key);
-std::unique_ptr<CryptoHandler> create_crypto_handler();
+class X25519 {
+public:
+  X25519();
+  ~X25519();
+  const Bytes &pub() const { return pub_; }
+  std::optional<Bytes> shared(ByteView peer) const;
+
+private:
+  struct evp_pkey_st *key_;
+  Bytes pub_;
+};
+
+class Identity {
+public:
+  explicit Identity(const std::filesystem::path &dir);
+  ~Identity();
+  const Bytes &pub() const { return pub_; }
+  Bytes sign(ByteView msg) const;
+
+private:
+  struct evp_pkey_st *key_ = nullptr;
+  Bytes pub_;
+};
+
+class PairingStore {
+public:
+  explicit PairingStore(std::filesystem::path file);
+  void add(const Bytes &id, const Bytes &ltpk);
+  std::optional<Bytes> find(const Bytes &id) const;
+
+private:
+  std::filesystem::path file_;
+  mutable std::mutex mutex_;
+  std::vector<std::pair<Bytes, Bytes>> pairs_;
+};
