@@ -7,6 +7,7 @@ class AirPlayServer {
 public:
   explicit AirPlayServer(std::string name);
   bool ok() const { return rtsp_.ok(); }
+  Context &context() { return ctx_; }
 
 private:
   Context ctx_;

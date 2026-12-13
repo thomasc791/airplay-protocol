@@ -3,6 +3,7 @@
 #include "hap.hpp"
 #include "pairing.hpp"
 #include "plist.hpp"
+#include "settings.hpp"
 #include "stream.hpp"
 
 struct Context {
@@ -11,6 +12,7 @@ struct Context {
   DeviceInfo device;
   Identity identity;
   PairingStore pairings;
+  Settings settings;
   PtpClock clock;
   Player player;
   uint64_t features, status;

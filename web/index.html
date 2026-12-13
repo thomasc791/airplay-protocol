@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>AirPlay Receiver</title>
+<style>
+:root{--bg:#f2f2f7;--card:#fff;--text:#1c1c1e;--muted:#6e6e73;--line:#e5e5ea;--accent:#0a84ff;--ok:#30d158;--warn:#ff9f0a;--bad:#ff453a;--fill:#e9e9ee}
+@media (prefers-color-scheme:dark){:root{--bg:#000;--card:#1c1c1e;--text:#f5f5f7;--muted:#98989d;--line:#2c2c2e;--fill:#2c2c2e}}
+*{box-sizing:border-box;margin:0}
+body{font:16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);padding:max(20px,env(safe-area-inset-top)) 16px 40px;-webkit-font-smoothing:antialiased}
+main{max-width:480px;margin:0 auto}
+header{display:flex;align-items:center;gap:14px;margin:8px 4px 22px}
+.logo{width:48px;height:48px;border-radius:12px;background:linear-gradient(135deg,#5e5ce6,#0a84ff);display:grid;place-items:center;flex:none}
+h1{font-size:24px;font-weight:700;letter-spacing:-.02em}
+.status{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:14px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--muted)}
+.dot.on{background:var(--ok);box-shadow:0 0 0 3px color-mix(in srgb,var(--ok) 25%,transparent)}
+h2{font-size:13px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);margin:26px 16px 8px}
+.card{background:var(--card);border-radius:14px;overflow:hidden}
+.row{display:flex;align-items:center;gap:12px;padding:13px 16px;min-height:48px;width:100%;border:0;background:none;color:inherit;font:inherit;text-align:left}
+.row+.row,.net+.net{border-top:1px solid var(--line)}
+.net .sel .grow{color:var(--accent);font-weight:600}
+button.row{cursor:pointer}
+button.row:active{background:var(--fill)}
+.grow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sub{color:var(--muted);font-size:14px}
+.check{color:var(--accent);visibility:hidden}
+.sel .check{visibility:visible}
+.volume{padding:18px 16px 16px}
+.vol-head{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:12px}
+.vol-num{font-size:28px;font-weight:600;font-variant-numeric:tabular-nums}
+input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:30px;background:none}
+input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:3px;background:linear-gradient(var(--accent),var(--accent)) 0/var(--p,50%) 100% no-repeat,var(--fill)}
+input[type=range]::-moz-range-track{height:6px;border-radius:3px;background:var(--fill)}
+input[type=range]::-moz-range-progress{height:6px;border-radius:3px;background:var(--accent)}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:26px;height:26px;border-radius:50%;background:#fff;margin-top:-10px;box-shadow:0 1px 4px rgba(0,0,0,.3)}
+input[type=range]::-moz-range-thumb{width:26px;height:26px;border:0;border-radius:50%;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.3)}
+.bars{display:flex;align-items:flex-end;gap:2px;height:14px}
+.bars i{width:3px;background:var(--fill);border-radius:1px}
+.bars i.on{background:var(--text)}
+.join{padding:4px 16px 16px;display:grid;gap:10px}
+.join input{width:100%;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--text);font:inherit}
+.join input:focus{outline:2px solid var(--accent);border-color:transparent}
+.btn{padding:12px;border:0;border-radius:10px;background:var(--accent);color:#fff;font:inherit;font-weight:600;cursor:pointer}
+.btn:disabled{opacity:.5}
+.link{border:0;background:none;color:var(--accent);font:inherit;cursor:pointer;padding:0}
+.note{padding:12px 16px;font-size:14px;color:var(--muted)}
+.banner{background:var(--card);background:color-mix(in srgb,var(--accent) 14%,var(--card));border-radius:14px;padding:14px 16px;margin-bottom:8px;font-size:15px}
+.err{color:var(--bad)}
+.warn{color:var(--warn)}
+.hidden{display:none!important}
+footer{margin:28px 16px 0;color:var(--muted);font-size:13px;display:grid;gap:2px}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div class="logo"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 17H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-1"/><path d="m12 15 5 6H7z"/></svg></div>
+<div>
+<h1 id="name">AirPlay Receiver</h1>
+<div class="status"><span class="dot" id="dot"></span><span id="status">Connecting…</span></div>
+</div>
+</header>
+
+<div class="banner hidden" id="setup">Choose the Wi-Fi network this speaker should join. Once it is connected, this page moves to <b id="setup-host"></b>.</div>
+
+<h2>Volume</h2>
+<div class="card volume">
+<div class="vol-head"><span class="vol-num" id="vol-num">–</span><span class="sub" id="vol-iphone"></span></div>
+<input type="range" id="vol" min="0" max="100" step="1" aria-label="Speaker volume">
+</div>
+
+<h2>Output</h2>
+<div class="card" id="outputs"></div>
+<div class="note warn hidden" id="output-warn">This output cannot be opened right now. Check the cable or choose another output.</div>
+
+<section id="wifi-section" class="hidden">
+<h2>Wi-Fi</h2>
+<div class="card">
+<div class="row"><span class="grow" id="wifi-now">–</span><span class="sub" id="wifi-addr"></span></div>
+</div>
+<div class="note err hidden" id="wifi-err"></div>
+<h2 style="display:flex;justify-content:space-between">Networks<button class="link" id="rescan" style="font-size:13px;text-transform:none;letter-spacing:0">Refresh</button></h2>
+<div class="card" id="networks"></div>
+</section>
+
+<footer><span id="foot-host"></span><span id="foot-id"></span></footer>
+</main>
+
+<template id="tpl-network">
+<div class="net">
+<button class="row"><span class="grow"></span><svg class="lock" width="12" height="14" viewBox="0 0 12 14" fill="currentColor"><path d="M2 6V4a4 4 0 1 1 8 0v2h.5A1.5 1.5 0 0 1 12 7.5v5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 0 12.5v-5A1.5 1.5 0 0 1 1.5 6zm2 0h4V4a2 2 0 1 0-4 0z"/></svg><span class="bars"><i style="height:4px"></i><i style="height:7px"></i><i style="height:10px"></i><i style="height:14px"></i></span></button>
+<form class="join hidden"><input class="ssid hidden" placeholder="Network name" autocomplete="off" autocapitalize="none"><input class="pw" type="password" placeholder="Password" autocomplete="current-password"><button class="btn" type="submit">Join</button></form>
+</div>
+</template>
+
+<script>
+const $ = id => document.getElementById(id);
+let state = null, dragging = false, sendTimer = 0, openNet = null, joining = null;
+
+async function api(path, data) {
+  const opts = data ? {method: 'POST', body: new URLSearchParams(data)} : {};
+  const res = await fetch(path, opts);
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || 'Request failed');
+  return body;
+}
+
+function setSlider(v) {
+  $('vol').value = v;
+  $('vol').style.setProperty('--p', v + '%');
+  $('vol-num').textContent = v + '%';
+}
+
+function render(s) {
+  state = s;
+  document.title = s.name;
+  $('name').textContent = s.name;
+  $('dot').classList.toggle('on', s.playing);
+  const w = s.wifi;
+  const net = !w ? '' : w.mode === 'connected' ? w.ssid : w.mode === 'wired' ? 'Ethernet' : w.mode === 'setup' ? 'Setup mode' : w.mode === 'connecting' ? 'Joining ' + w.ssid + '…' : 'Not connected';
+  $('status').textContent = [s.playing ? 'Playing' : 'Idle', net].filter(Boolean).join(' · ');
+  if (!dragging) setSlider(s.volume);
+  $('vol-iphone').textContent = s.playing ? 'iPhone volume ' + s.airplayVolume + '%' : '';
+
+  const outs = s.outputs.some(o => o.id === s.output) ? s.outputs : [...s.outputs, {id: s.output, name: s.output}];
+  $('outputs').replaceChildren(...outs.map(o => {
+    const b = document.createElement('button');
+    b.className = 'row' + (o.id === s.output ? ' sel' : '');
+    b.innerHTML = '<span class="grow"></span><svg class="check" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 8.5 3.2 3L13 4.5"/></svg>';
+    b.children[0].textContent = /Headphones$/.test(o.id) ? 'Headphone jack' : /hdmi/i.test(o.id) ? 'HDMI' : o.name;
+    b.onclick = () => api('/api/output', {device: o.id}).then(render).catch(alert);
+    return b;
+  }));
+  $('output-warn').classList.toggle('hidden', s.outputOk);
+
+  $('wifi-section').classList.toggle('hidden', !w || w.mode === 'unavailable');
+  $('setup').classList.toggle('hidden', !w || w.mode !== 'setup');
+  $('setup-host').textContent = 'http://' + s.host;
+  if (w) {
+    $('wifi-now').textContent = w.mode === 'setup' ? 'Broadcasting “' + w.setupSsid + '”' : net;
+    $('wifi-addr').textContent = w.mode === 'setup' ? '' : w.address;
+    $('wifi-err').textContent = w.error;
+    $('wifi-err').classList.toggle('hidden', !w.error);
+  }
+  $('foot-host').textContent = 'http://' + s.host + (w && w.address && w.mode !== 'setup' ? '  ·  ' + w.address : '');
+  $('foot-id').textContent = 'Device ID ' + s.id;
+}
+
+function networkRow(n) {
+  const el = $('tpl-network').content.firstElementChild.cloneNode(true);
+  const [btn, form] = el.children;
+  const hidden = n === null;
+  btn.querySelector('.grow').textContent = hidden ? 'Other network…' : n.ssid;
+  btn.querySelector('.lock').classList.toggle('hidden', hidden || !n.secure);
+  const bars = btn.querySelectorAll('.bars i');
+  if (hidden) btn.querySelector('.bars').classList.add('hidden');
+  else bars.forEach((b, i) => b.classList.toggle('on', n.strength > i * 25));
+  if (state && state.wifi && state.wifi.mode === 'connected' && !hidden && n.ssid === state.wifi.ssid) btn.classList.add('sel');
+  form.querySelector('.ssid').classList.toggle('hidden', !hidden);
+  form.querySelector('.pw').classList.toggle('hidden', !hidden && !n.secure);
+  const key = hidden ? '' : n.ssid;
+  form.classList.toggle('hidden', openNet !== key);
+  btn.onclick = () => {
+    openNet = openNet === key ? null : key;
+    document.querySelectorAll('#networks .join').forEach(f => f.classList.add('hidden'));
+    form.classList.toggle('hidden', openNet !== key);
+    if (openNet === key) (hidden ? form.querySelector('.ssid') : form.querySelector('.pw')).focus();
+  };
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const ssid = hidden ? form.querySelector('.ssid').value.trim() : n.ssid;
+    const submit = form.querySelector('.btn');
+    submit.disabled = true;
+    try {
+      await api('/api/wifi', {ssid, password: form.querySelector('.pw').value});
+      joining = ssid;
+      openNet = null;
+      showJoining();
+    } catch (err) {
+      $('wifi-err').textContent = err.message;
+      $('wifi-err').classList.remove('hidden');
+      submit.disabled = false;
+    }
+  };
+  return el;
+}
+
+function showJoining() {
+  const msg = state && state.wifi && state.wifi.mode === 'setup'
+    ? 'Joining “' + joining + '”. The setup network will close: connect your phone to “' + joining + '” and open http://' + state.host + '.'
+    : 'Joining “' + joining + '”…';
+  const note = document.createElement('div');
+  note.className = 'note';
+  note.textContent = msg;
+  $('networks').replaceChildren(note);
+}
+
+async function loadNetworks() {
+  if (!state || !state.wifi || state.wifi.mode === 'unavailable' || joining || openNet !== null) return;
+  try {
+    const list = await api('/api/networks');
+    $('networks').replaceChildren(...list.map(networkRow), networkRow(null));
+  } catch {}
+}
+
+async function poll() {
+  try {
+    render(await api('/api/state'));
+    if (joining && state.wifi && state.wifi.mode !== 'connecting' && state.wifi.mode !== 'setup') {
+      joining = null;
+      loadNetworks();
+    }
+  } catch {
+    $('status').textContent = 'Not reachable';
+    $('dot').classList.remove('on');
+  }
+}
+
+$('vol').addEventListener('input', e => {
+  dragging = true;
+  setSlider(e.target.value);
+  clearTimeout(sendTimer);
+  sendTimer = setTimeout(() => api('/api/volume', {level: e.target.value}).catch(() => {}), 120);
+});
+$('vol').addEventListener('change', e => {
+  clearTimeout(sendTimer);
+  api('/api/volume', {level: e.target.value}).then(s => { dragging = false; render(s); }).catch(() => dragging = false);
+});
+$('rescan').onclick = () => { openNet = null; loadNetworks(); };
+
+poll().then(loadNetworks);
+setInterval(poll, 2000);
+setInterval(loadNetworks, 15000);
+</script>
+</body>
+</html>

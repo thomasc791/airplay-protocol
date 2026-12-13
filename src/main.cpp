@@ -1,3 +1,4 @@
+#include "network/portal.hpp"
 #include "server.hpp"
 
 #include <csignal>
@@ -14,17 +15,15 @@ int main(int argc, char **argv) {
   pthread_sigmask(SIG_BLOCK, &stop, nullptr);
   std::signal(SIGPIPE, SIG_IGN);
 
-#ifdef AIRPLAY_WIFI_SETUP
-  if (!wifi_onboard([&] {
-        timespec zero{};
-        return sigtimedwait(&stop, nullptr, &zero) > 0;
-      }))
-    return 0;
-#endif
-
   AirPlayServer server(argc > 1 ? argv[1] : "Linux AirPlay Receiver");
   if (!server.ok())
     return 1;
+#ifdef AIRPLAY_WIFI_SETUP
+  Wifi wifi(server.context().device.name + " Setup");
+  Portal portal(server.context(), &wifi);
+#else
+  Portal portal(server.context(), nullptr);
+#endif
   int sig;
   sigwait(&stop, &sig);
   LOG("Server", "Shutting down");

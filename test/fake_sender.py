@@ -308,6 +308,10 @@ def main():
     st, hdr, body = c.request("GET", "/info")
     check("encrypted GET /info", body.startswith(b"bplist"), st)
 
+    c.request("SET_PARAMETER", f"rtsp://{HOST}/1", b"volume: -15.000000\r\n", "text/parameters")
+    st, hdr, body = c.request("GET_PARAMETER", f"rtsp://{HOST}/1", b"volume\r\n", "text/parameters")
+    check("SET_PARAMETER volume is reported back", body.startswith(b"volume: -15.0"), body)
+
     fm = FakePtpMaster()
     fm.start()
     peer = {"timingProtocol": "PTP", "timingPeerInfo": {"Addresses": ["127.0.0.1", "::1"], "ID": "127.0.0.1",

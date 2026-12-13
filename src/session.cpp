@@ -141,8 +141,17 @@ void Session::handle(const Request &r) {
     return reply(r, setup(body), kBinaryPlist);
   if (is("RECORD"))
     return reply(r, {}, {}, "Audio-Latency: 0\r\n");
-  if (is("GET_PARAMETER"))
-    return reply(r, view("volume: 0.000000\r\n"), "text/parameters");
+  if (is("GET_PARAMETER")) {
+    char text[32];
+    int n = std::snprintf(text, sizeof text, "volume: %f\r\n", double(ctx_.player.airplay_volume()));
+    return reply(r, ByteView(reinterpret_cast<uint8_t *>(text), size_t(n)), "text/parameters");
+  }
+  if (is("SET_PARAMETER")) {
+    std::string_view text(reinterpret_cast<const char *>(r.body.data()), r.body.size());
+    if (text.starts_with("volume:"))
+      ctx_.player.set_airplay_volume(std::strtof(std::string(text.substr(7)).c_str(), nullptr));
+    return reply(r);
+  }
   if (is("SETPEERS"))
     ctx_.clock.trust(strings(body));
   else if (is("SETPEERSX"))

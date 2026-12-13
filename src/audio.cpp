@@ -16,6 +16,8 @@ constexpr uint64_t kAacLc44100 = 1ull << 22, kAacLc48000 = 1ull << 24, kAlac4410
 constexpr uint8_t kAlacConfig[24] = {0, 0, 1, 0x60, 0, 16, 40, 10, 14, 2, 0,    255,
                                      0, 0, 0, 0,    0, 0,  0,  0,  0,  0, 0xac, 0x44};
 
+void quiet(const char *, int, const char *, int, const char *, ...) {}
+
 template <class T> int16_t to_s16(T v) {
   if constexpr (std::is_same_v<T, int16_t>)
     return v;
@@ -96,7 +98,23 @@ bool Decoder::decode(ByteView in, std::vector<int16_t> &pcm) {
   return ret == AVERROR(EAGAIN) || ret == AVERROR_EOF;
 }
 
-Player::Player(const PtpClock &clock) : clock_(clock), thread_(&Player::loop, this) {}
+std::vector<AudioOutput> audio_outputs() {
+  std::vector<AudioOutput> out{{"default", "System default"}};
+  for (int card = -1; snd_card_next(&card) == 0 && card >= 0;) {
+    snd_ctl_t *ctl = nullptr;
+    if (snd_ctl_open(&ctl, ("hw:" + std::to_string(card)).c_str(), 0) < 0)
+      continue;
+    snd_ctl_card_info_t *info;
+    snd_ctl_card_info_alloca(&info);
+    if (snd_ctl_card_info(ctl, info) == 0)
+      out.push_back({std::string("default:CARD=") + snd_ctl_card_info_get_id(info), snd_ctl_card_info_get_name(info)});
+    snd_ctl_close(ctl);
+  }
+  return out;
+}
+
+Player::Player(const PtpClock &clock, std::string output, int volume)
+    : clock_(clock), output_(std::move(output)), volume_(volume), thread_(&Player::loop, this) {}
 
 Player::~Player() {
   {
@@ -110,20 +128,46 @@ Player::~Player() {
     snd_pcm_close(pcm_);
 }
 
-bool Player::open_device() {
-  const char *name = std::getenv("AIRPLAY_ALSA_DEVICE");
-  if (!name)
-    name = "plughw:0,0";
-  if (snd_pcm_open(&pcm_, name, SND_PCM_STREAM_PLAYBACK, 0) < 0) {
+void Player::set_output(std::string output) {
+  {
+    std::lock_guard lock(mutex_);
+    output_ = std::move(output);
+    reopen_ = true;
+  }
+  data_.notify_all();
+}
+
+void Player::set_volume(int volume) { volume_ = std::clamp(volume, 0, 100); }
+
+void Player::set_airplay_volume(float db) { airplayDb_ = std::clamp(db, -144.0f, 0.0f); }
+
+bool Player::playing() const { return now_ns() - lastWrite_ < 1'000'000'000; }
+
+float Player::gain() const {
+  int v = volume_;
+  float a = airplayDb_;
+  if (v == 0 || a < -30)
+    return 0;
+  float db = 0.5f * float(v - 100) + 2 * a;
+  return db >= 0 ? 1 : std::pow(10.0f, db / 20);
+}
+
+bool Player::open_device(const std::string &name) {
+  snd_lib_error_set_handler(quiet);
+  if (snd_pcm_open(&pcm_, name.c_str(), SND_PCM_STREAM_PLAYBACK, 0) < 0) {
+    if (outputOk_ || name != failed_)
+      LOG("Player", "Cannot open ALSA device %s, retrying every 2 s", name.c_str());
+    failed_ = name;
     pcm_ = nullptr;
     return false;
   }
   if (snd_pcm_set_params(pcm_, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 2, kRate, 1, 500000) < 0) {
+    LOG("Player", "ALSA device %s does not accept 44.1 kHz 16-bit stereo", name.c_str());
     snd_pcm_close(pcm_);
     pcm_ = nullptr;
     return false;
   }
-  LOG("Player", "Opened ALSA device %s", name);
+  LOG("Player", "Opened ALSA device %s", name.c_str());
   return true;
 }
 
@@ -287,12 +331,20 @@ Player::Gap Player::gap() {
 void Player::loop() {
   std::unique_lock lock(mutex_);
   while (running_) {
+    if (reopen_ && pcm_) {
+      snd_pcm_close(pcm_);
+      pcm_ = nullptr;
+      synced_ = false;
+    }
     if (!pcm_) {
+      reopen_ = false;
+      std::string name = output_;
       lock.unlock();
-      bool opened = open_device();
+      bool opened = open_device(name);
+      outputOk_ = opened;
       lock.lock();
       if (!opened) {
-        data_.wait_for(lock, std::chrono::seconds(2), [this] { return !running_; });
+        data_.wait_for(lock, std::chrono::seconds(2), [this] { return !running_ || reopen_; });
         continue;
       }
     }
@@ -332,6 +384,10 @@ void Player::loop() {
 }
 
 void Player::write_chunk() {
+  if (float g = gain(); g < 1)
+    for (auto &s : chunk_)
+      s = int16_t(std::lrintf(float(s) * g));
+  lastWrite_ = now_ns();
   size_t offset = 0, left = chunk_.size() / 2;
   while (left > 0) {
     snd_pcm_sframes_t n = snd_pcm_writei(pcm_, chunk_.data() + offset, left);

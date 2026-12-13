@@ -44,7 +44,8 @@ std::string flags_hex(uint64_t v) {
 
 Context::Context(std::string name)
     : device(DeviceInfo::load(std::move(name))), identity(data_dir()), pairings(data_dir() / "paired.info"),
-      clock(device.clockId), player(clock), features(kFeatures), status(kStatusAudioLink) {}
+      settings(data_dir() / "settings"), clock(device.clockId), player(clock, settings.output(), settings.volume()),
+      features(kFeatures), status(kStatusAudioLink) {}
 
 AirPlayServer::AirPlayServer(std::string name)
     : ctx_(std::move(name)), rtsp_([this](int fd) { Session(fd, ctx_).run(); }, kPort), mdns_(services()) {
